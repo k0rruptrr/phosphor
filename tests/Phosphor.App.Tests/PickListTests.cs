@@ -46,7 +46,9 @@ public class PickListTests
         var list = Make(out _);
         list.KeyNav(Keys.Down);
         list.ScrollWheel(-120 * 5);
+        list.ScrollWheel(-120);
         Assert.Equal(0, list.SelectedIndex);
+        Assert.Equal(18, list.TopIndex);
     }
 
     [Fact]

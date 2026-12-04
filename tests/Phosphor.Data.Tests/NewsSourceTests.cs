@@ -89,6 +89,32 @@ public sealed class NewsSourceTests
         Assert.Null(NewsCatalog.Create("reddit:bad/sub"));
         Assert.Null(NewsCatalog.Create("reddit:"));
         Assert.Null(NewsCatalog.Create("nope"));
+        Assert.Null(NewsCatalog.Create("file:///C:/feed.xml"));
+        Assert.Null(NewsCatalog.Create("https://user:password@example.org/feed"));
+    }
+
+    [Theory]
+    [InlineData("news-bbc.xml", "rss")]
+    [InlineData("news-reddit-worldnews.xml", "atom")]
+    public async Task Custom_Feed_Detects_Format(string fixture, string path)
+    {
+        var snap = await FetchFixture($"https://example.org/{path}", $"/{path}", fixture);
+
+        Assert.NotEmpty(snap.Items);
+        Assert.All(snap.Items, item => Assert.Equal("EXAMPLE.ORG", item.Source));
+        Assert.Contains(snap.Items, item => item.Published is not null);
+    }
+
+    [Fact]
+    public void Custom_Feed_Cache_Names_Are_Stable_And_Separate()
+    {
+        var first = NewsCatalog.Create("https://example.org/feed?id=1")!;
+        var same = NewsCatalog.Create("https://EXAMPLE.ORG:443/feed?id=1#top")!;
+        var second = NewsCatalog.Create("https://example.org/feed?id=2")!;
+
+        Assert.Matches("^news\\.rss-[0-9A-F]{64}$", first.Name);
+        Assert.Equal(first.Name, same.Name);
+        Assert.NotEqual(first.Name, second.Name);
     }
 
     [Fact]

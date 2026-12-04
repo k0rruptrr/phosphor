@@ -10,7 +10,7 @@
   <!-- Изоляция для параллельной работы: -p:OnlyScene=Starfield компилирует только общие файлы + StarfieldScene.cs.
        Чужие недописанные сцены не ломают твою сборку. -->
   <ItemGroup Condition="'$(OnlyScene)' != ''">
-    <_Keep Include="Palettes.cs;MatrixScene.cs;Common\**\*.cs;$(OnlyScene)Scene.cs" />
+    <_Keep Include="Palettes.cs;MatrixScene.cs;Common\**\*.cs;$(OnlyScene)Scene.cs;$(OnlyScene)Scene.*.cs" />
     <Compile Remove="**\*.cs" />
     <Compile Include="@(_Keep->Distinct())" />
   </ItemGroup>

@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Text.Json;
 using Phosphor.Core;
 using Xunit.Abstractions;
 
@@ -15,6 +16,33 @@ public sealed class TorusSceneTests
 
     [Fact]
     public void Contract() => SceneContract.VerifyAll(() => new TorusScene(), "torus");
+
+    [Fact]
+    public void ObjFile_Renders_And_Invalid_File_Returns_To_Torus()
+    {
+        string file = Path.Combine(Path.GetTempPath(), $"phosphor-{Guid.NewGuid():N}.obj");
+        try
+        {
+            File.WriteAllText(file, """
+                v -1 -1 0
+                v  1 -1 0
+                v  1  1 0
+                v -1  1 0
+                f -4/1/1 -3/2/1 -2/3/1 -1/4/1
+                """);
+            var options = new SceneOptions { Params = JsonSerializer.SerializeToElement(new { modelFile = file }) };
+            var scene = new TorusScene();
+            scene.Init(100, 40, new Random(42), options);
+            var grid = SceneContract.Snap(scene, 100, 40);
+            Assert.Equal('O', grid[2, 38].Ch);
+            Assert.True(grid.Cells.Count(cell => Ramp.Contains(cell.Ch)) > 40);
+
+            File.AppendAllText(file, "\nf 1 2 99");
+            scene.Init(100, 40, new Random(42), options);
+            Assert.Equal('T', SceneContract.Snap(scene, 100, 40)[2, 38].Ch);
+        }
+        finally { File.Delete(file); }
+    }
 
     [Fact]
     public void AfterOneSecond_FillsSomeCells_UsesOnlyRampAndCaption()

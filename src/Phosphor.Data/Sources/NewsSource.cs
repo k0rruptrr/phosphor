@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Net;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Xml.Linq;
@@ -29,10 +30,10 @@ public sealed class NewsSource : IDataSource
     private readonly string _label;
     private readonly string _url;
     private readonly string _lang;
-    private readonly bool _atom;
+    private readonly bool? _atom;
     private readonly string? _titleSuffix;
 
-    public NewsSource(string id, string label, string url, string lang, TimeSpan interval, bool atom)
+    public NewsSource(string id, string label, string url, string lang, TimeSpan interval, bool? atom)
     {
         _id = id;
         _label = label;
@@ -56,19 +57,22 @@ public sealed class NewsSource : IDataSource
         using var stream = await http.GetStreamAsync(_url, ct).ConfigureAwait(false);
         var doc = XDocument.Load(stream);
 
-        var entries = _atom ? doc.Descendants(AtomNs + "entry") : doc.Descendants("item");
+        bool atom = _atom ?? (doc.Root?.Name == AtomNs + "feed");
+        var entries = atom ? doc.Descendants(AtomNs + "entry") : doc.Descendants("item");
         var items = new List<NewsItem>();
         foreach (var e in entries)
         {
             if (items.Count >= MaxItems) break;
-            var title = Clean(_atom ? e.Element(AtomNs + "title")?.Value : e.Element("title")?.Value);
+            var title = Clean(atom ? e.Element(AtomNs + "title")?.Value : e.Element("title")?.Value);
             if (title.Length == 0) continue;
-            var published = ParseDate(_atom ? e.Element(AtomNs + "updated")?.Value : e.Element("pubDate")?.Value);
+            var published = ParseDate(atom
+                ? (e.Element(AtomNs + "updated") ?? e.Element(AtomNs + "published"))?.Value
+                : e.Element("pubDate")?.Value);
             items.Add(new NewsItem(_label, title, published, _lang));
         }
 
         if (items.Count == 0)
-            throw new InvalidDataException($"{Name}: в ответе нет заголовков ({_url})");
+            throw new InvalidDataException($"{Name}: в ответе нет заголовков");
 
         return new NewsSnapshot(items, DateTimeOffset.Now, false);
     }
@@ -121,9 +125,10 @@ public static class NewsCatalog
     /// <summary>Фиксированные id из каталога. "reddit:&lt;sub&gt;" создаётся через Create по запросу.</summary>
     public static IReadOnlyList<string> Ids { get; } = Table.Select(t => t.Id).ToArray();
 
-    /// <summary>Источник по id из конфига. Неизвестный id или некорректный сабреддит — null.</summary>
+    /// <summary>Источник по id или HTTP(S)-адресу пользовательской ленты.</summary>
     public static NewsSource? Create(string id)
     {
+        if (string.IsNullOrWhiteSpace(id)) return null;
         if (id.StartsWith("reddit:", StringComparison.Ordinal))
         {
             var sub = id["reddit:".Length..];
@@ -135,7 +140,16 @@ public static class NewsCatalog
         foreach (var t in Table)
             if (t.Id == id)
                 return new NewsSource(t.Id, t.Label, t.Url, t.Lang, TimeSpan.FromMinutes(t.Minutes), t.Atom);
-        return null;
+
+        if (!Uri.TryCreate(id, UriKind.Absolute, out var uri) ||
+            (uri.Scheme != Uri.UriSchemeHttps && uri.Scheme != Uri.UriSchemeHttp) ||
+            uri.Host.Length == 0 || uri.UserInfo.Length != 0)
+            return null;
+
+        var url = uri.GetComponents(UriComponents.HttpRequestUrl, UriFormat.UriEscaped);
+        var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(url)));
+        var label = GlyphSet.Sanitize(uri.IdnHost.ToUpperInvariant());
+        return new NewsSource("rss-" + hash, label, url, "", TimeSpan.FromMinutes(30), atom: null);
     }
 
     private static bool IsSub(string sub) =>

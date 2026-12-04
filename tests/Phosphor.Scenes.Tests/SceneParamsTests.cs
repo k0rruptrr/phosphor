@@ -34,6 +34,8 @@ public sealed class SceneParamsTests
         ["RotozoomScene.beatsPerReverse"] = new(Beats: true, Reason: "разворот считается по ударам звука"),
         ["RotozoomScene.punchScale"] = new(Beats: true, Reason: "сжатие масштаба — на удар звука"),
         ["CracktroScene.bounce"] = new(Beats: true, Reason: "отскок логотипа — на удар звука"),
+        ["MotivationScene.beatSync"] = new(Beats: true, Reason: "привязка прыжков к музыкальным ударам"),
+        ["MotivationScene.jumpHeight"] = new(Frames: 35, Reason: "высоту сравниваем в воздухе"),
         ["BbsScene.baud"] = new(Frames: 900, Reason: "печать идёт baud/10 симв./с; разница видна, пока лого прорисовывается; 15 с симуляции"),
         ["BbsScene.sessionMax"] = new(Skip: true, Reason: "длина сеанса — проверяется BbsSceneTests.SessionMaxControlsLength"),
         ["ScopeScene.figures"] = new(Frames: 2400, Reason: "фигура раз в 20–40 с; 40 с симуляции"),

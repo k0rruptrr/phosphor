@@ -28,7 +28,9 @@ public sealed class ListScroll
 
     public void SetRows(int rows)
     {
-        Rows = Math.Max(1, rows);
+        rows = Math.Max(1, rows);
+        if (rows == Rows) return;
+        Rows = rows;
         Top = Math.Clamp(Top, 0, MaxTop);
         if (Selected >= 0) EnsureVisible(Selected);
     }

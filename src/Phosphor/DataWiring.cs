@@ -6,6 +6,9 @@ namespace Phosphor.App;
 /// <summary>Сборка DataHub из конфига: какие источники включены и как сливать снимки одного ключа.</summary>
 internal static class DataWiring
 {
+    internal static IReadOnlyList<string> NewsIds => NewsCatalog.Ids;
+    internal static bool IsNewsSource(string value) => NewsCatalog.Create(value) is not null;
+
     public static DataHub CreateHub(PhosphorConfig config, bool online, Log log)
     {
         var net = config.Network;
@@ -21,10 +24,12 @@ internal static class DataWiring
             return null;
         };
 
+        var newsNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var id in net.News)
         {
-            if (NewsCatalog.Create(id) is { } s) sources.Add(s);
-            else log.Warn($"data: неизвестный источник новостей '{id}'. Есть: {string.Join(", ", NewsCatalog.Ids)}, reddit:<sub>");
+            if (NewsCatalog.Create(id) is not { } source)
+                log.Warn("data: неверный источник новостей. Укажите id встроенной ленты, reddit:<sub> или адрес HTTP(S).");
+            else if (newsNames.Add(source.Name)) sources.Add(source);
         }
         if (!string.IsNullOrWhiteSpace(net.City)) sources.Add(new WeatherSource(net.City, net.Lat, net.Lon));
         // Пожары и самолёты — по городу (или координатам из конфига); без точки не создаются.

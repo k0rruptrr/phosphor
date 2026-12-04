@@ -1,0 +1,15 @@
+<Project>
+  <PropertyGroup>
+    <AssemblyName>Phosphor.$(MSBuildProjectName).Scene</AssemblyName>
+    <PhosphorSceneSdkDir Condition="'$(PhosphorSceneSdkDir)' == ''">$(MSBuildThisFileDirectory)..\.build\scene-sdk</PhosphorSceneSdkDir>
+  </PropertyGroup>
+  <ItemGroup>
+    <AssemblyMetadata Include="Phosphor.SceneApi" Value="1" />
+    <Reference Include="Phosphor.Core" HintPath="$(PhosphorSceneSdkDir)\Phosphor.Core.dll" Private="false" />
+    <Reference Include="Phosphor.Scenes" HintPath="$(PhosphorSceneSdkDir)\Phosphor.Scenes.dll" Private="false" />
+  </ItemGroup>
+  <Target Name="CheckPhosphorSceneSdk" BeforeTargets="ResolveAssemblyReferences">
+    <Error Condition="!Exists('$(PhosphorSceneSdkDir)\Phosphor.Core.dll') or !Exists('$(PhosphorSceneSdkDir)\Phosphor.Scenes.dll')"
+           Text="PHOSPHOR Scene SDK not found in $(PhosphorSceneSdkDir). Export it from the engine build with -p:PhosphorSceneSdkDir or point this project at an existing SDK." />
+  </Target>
+</Project>

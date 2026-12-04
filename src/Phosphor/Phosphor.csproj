@@ -33,6 +33,10 @@
   <ItemGroup>
     <None Include="..\..\phosphor.json" Link="phosphor.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
+  <Target Name="ExportSceneSdk" AfterTargets="Build" Condition="'$(PhosphorSceneSdkDir)' != '' and '$(_Isolated)' != 'true'">
+    <Copy SourceFiles="$(TargetDir)Phosphor.Core.dll;$(TargetDir)Phosphor.Scenes.dll"
+          DestinationFolder="$(PhosphorSceneSdkDir)" SkipUnchangedFiles="true" />
+  </Target>
   <!-- Встроенные шрифты (OFL) и их лицензии: в выходе — fonts\ рядом с exe (см. FontCatalog) -->
   <ItemGroup>
     <None Include="..\..\assets\fonts\**" Link="fonts\%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" ExcludeFromSingleFile="true" />

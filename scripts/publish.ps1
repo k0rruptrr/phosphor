@@ -15,7 +15,14 @@ $cfgSrc  = Join-Path $root 'phosphor.json'
 $exe     = Join-Path $outDir 'Phosphor.exe'
 $scr     = Join-Path $outDir 'Phosphor.scr'
 $shotPng = Join-Path $root 'dist\check.png'
+$sceneSdk = Join-Path $root '.build\publish\scene-sdk'
+$scenePacks = Join-Path $root 'scene-packs'
 $selfVal = if ($FrameworkDependent) { 'false' } else { 'true' }
+
+$distDir = Join-Path $root 'dist'
+if ((Test-Path -LiteralPath $distDir) -and ((Get-Item -LiteralPath $distDir).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+    throw "Unexpected dist directory: $distDir"
+}
 
 Write-Host "Project : $proj"
 Write-Host "Output  : $outDir"
@@ -24,6 +31,10 @@ Write-Host "SelfContained: $selfVal"
 # Clean output so no stale files stay in dist. Clear the CONTENTS, not the folder itself:
 # the folder may be held open by Explorer or a sync tool, and then deleting it fails.
 if (Test-Path -LiteralPath $outDir) {
+    $resolvedOutDir = Get-Item -LiteralPath $outDir
+    if ($resolvedOutDir.FullName -ne $outDir -or ($resolvedOutDir.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        throw "Unexpected publish output directory: $($resolvedOutDir.FullName)"
+    }
     Get-ChildItem -LiteralPath $outDir -Force | Remove-Item -Recurse -Force
 } else {
     New-Item -ItemType Directory -Path $outDir | Out-Null
@@ -52,8 +63,18 @@ try {
 
 & dotnet publish $proj -c Release -r win-x64 --self-contained $selfVal `
     -p:AgentId=publish -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=$selfVal -p:DebugType=none `
-    @revArg -o $outDir
+    "-p:PhosphorSceneSdkDir=$sceneSdk" @revArg -o $outDir
 if ($LASTEXITCODE -ne 0) { Write-Host "dotnet publish failed (exit $LASTEXITCODE)"; exit 1 }
+
+# Each pack builds against the SDK exported by this publish.
+$packDir = Join-Path $outDir 'scenes'
+New-Item -ItemType Directory -Path $packDir | Out-Null
+foreach ($pack in (Get-ChildItem -Path (Join-Path $scenePacks '*\*.csproj') -File | Sort-Object Name)) {
+    & dotnet build $pack.FullName -c Release "-p:PhosphorSceneSdkDir=$sceneSdk" -p:AgentId=publish
+    if ($LASTEXITCODE -ne 0) { throw "Scene pack build failed: $($pack.Name)" }
+    $dll = Join-Path $root ".build\publish\bin\$($pack.BaseName)\Release\net8.0-windows\Phosphor.$($pack.BaseName).Scene.dll"
+    Copy-Item -LiteralPath $dll -Destination $packDir
+}
 
 # phosphor.json must sit next to the exe (Config is read from AppContext.BaseDirectory)
 if (-not (Test-Path -LiteralPath (Join-Path $outDir 'phosphor.json'))) {

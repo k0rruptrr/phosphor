@@ -3,7 +3,7 @@
 #   dist\PHOSPHOR-<version>.zip     the same folder, zipped (root folder inside the archive)
 # <version> = ProductVersion of Phosphor.exe with '+' replaced by '-', e.g. 0.7.0+70ba44e -> 0.7.0-70ba44e
 # Usage: powershell -ExecutionPolicy Bypass -File scripts\package.ps1 [-AllowDirty]
-#   Refuses to build while src/, tests/, scripts/ or phosphor.json have uncommitted changes.
+#   Refuses to build while inputs to the release have uncommitted changes.
 #   -AllowDirty: build anyway (debugging only, the package is then not for handing out).
 # The package holds only Phosphor.exe; install.ps1 makes Phosphor.scr from it.
 [CmdletBinding()]
@@ -21,7 +21,7 @@ $cfgRepo = Join-Path $root 'phosphor.json'
 $tplDir  = Join-Path $PSScriptRoot 'package'
 
 # 0. Refuse uncommitted changes in the paths that go into the build
-$gitPaths = @('src', 'tests', 'scripts', 'phosphor.json')
+$gitPaths = @('src', 'tests', 'scripts', 'scene-packs', 'assets', 'Directory.Build.props', 'phosphor.json')
 $dirty = @()
 $prevEap = $ErrorActionPreference
 $ErrorActionPreference = 'Continue'   # git may write warnings to stderr; that must not abort
@@ -33,7 +33,7 @@ if ($gitExit -ne 0) {
 }
 if ($dirty.Count -gt 0) {
     if (-not $AllowDirty) {
-        Write-Host 'Uncommitted changes in src/, tests/, scripts/ or phosphor.json:'
+        Write-Host 'Uncommitted changes in release inputs:'
         $dirty | ForEach-Object { '  ' + $_ }
         throw 'Package NOT built: commit these changes first (or use -AllowDirty for a debug build).'
     }
@@ -61,6 +61,10 @@ Write-Host "Version: $pv  ->  $name"
 Write-Host "== 2/5 assemble $pkgDir =="
 # Clear the contents, not the folder itself (it may be held open by Explorer or a sync tool)
 if (Test-Path -LiteralPath $pkgDir) {
+    $resolvedPkgDir = Get-Item -LiteralPath $pkgDir
+    if ($resolvedPkgDir.FullName -ne $pkgDir -or ($resolvedPkgDir.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        throw "Unexpected package directory: $($resolvedPkgDir.FullName)"
+    }
     Get-ChildItem -LiteralPath $pkgDir -Force | Remove-Item -Recurse -Force
 } else {
     New-Item -ItemType Directory -Path $pkgDir | Out-Null
@@ -99,6 +103,9 @@ if (-not (Test-Path -LiteralPath $logoSrc -PathType Container)) { throw "logo fo
 $logoDst = Join-Path $pkgDir 'logo'
 New-Item -ItemType Directory -Path $logoDst | Out-Null
 Copy-Item -Path (Join-Path $logoSrc '*') -Destination $logoDst -Recurse
+
+$scenesSrc = Join-Path $phosDir 'scenes'
+Copy-Item -LiteralPath $scenesSrc -Destination $pkgDir -Recurse
 
 # Templates -> user-facing files. CRLF line endings. bat: UTF-8 without BOM (chcp 65001 inside). txt: UTF-8 with BOM (Notepad).
 function Write-Template([string]$src, [string]$dst, [bool]$withBom) {

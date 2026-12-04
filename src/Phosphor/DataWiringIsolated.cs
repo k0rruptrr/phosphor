@@ -9,6 +9,9 @@ namespace Phosphor.App;
 /// </summary>
 internal static class DataWiring
 {
+    internal static IReadOnlyList<string> NewsIds => Array.Empty<string>();
+    internal static bool IsNewsSource(string value) => true;
+
     public static DataHub CreateHub(PhosphorConfig config, bool online, Log log)
     {
         var hub = new DataHub(Array.Empty<IDataSource>(), online: false, m => log.Info(m));

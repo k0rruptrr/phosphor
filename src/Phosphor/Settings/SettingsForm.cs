@@ -99,6 +99,8 @@ internal sealed class SettingsForm : Form
     // Сеть
     private readonly CheckBox _netEnabled = new();
     private readonly TextBox _city = new();
+    private readonly CheckedListBox _newsSources = new();
+    private readonly TextBox _extraNewsSources = new();
     // Шрифт сетки
     private readonly ComboBox _font = new();
     private readonly Label _fontSample = new();
@@ -120,7 +122,7 @@ internal sealed class SettingsForm : Form
     private bool _loading;
 
     /// <summary>Индексы вкладок (порядок BuildTabs). Имена для --tab — TabIds.</summary>
-    private const int TabScenes = 0, TabEffects = 1, TabOverlays = 2, TabScreen = 3;
+    private const int TabScenes = 0, TabEffects = 1, TabOverlays = 2, TabScreen = 3, TabNetwork = 6;
     private static readonly string[] TabIds = { "scenes", "filters", "overlays", "screen", "shuffle", "dimmer", "network", "font", "about" };
 
     private static readonly Choice[] TransitionChoices =
@@ -138,7 +140,10 @@ internal sealed class SettingsForm : Form
         _log = log;
         _preview = new SettingsPreview(livePreview, model.Config, log);
 
-        _scenes = new PickList(_model.GetScene, id => { _model.CycleScene(id); RefreshScenesAfterChange(id); });
+        _scenes = new PickList(_model.GetScene, id => { _model.CycleScene(id); RefreshScenesAfterChange(id); })
+        {
+            Caption = id => id == "torus" ? "torus · ASCII-бублик" : id,
+        };
         _presets = new PickList(_model.GetPreset, name => { _model.CyclePreset(name); UpdatePreview(); }, _model.IsPresetModified);
         _overlays = new PickList(_model.GetOverlay, id => { _model.ToggleOverlay(id); _overlays.Invalidate(); UpdatePreview(); })
         {
@@ -515,6 +520,23 @@ internal sealed class SettingsForm : Form
         _city.Size = new Size(260, 24);
         p.Controls.Add(_city);
         Place(p, Lbl("Данные кешируются; без сети сцены работают на кеше.", Theme.Muted), 12, 88);
+
+        Place(p, Lbl("Источники новостей"), 12, 130);
+        _newsSources.CheckOnClick = true;
+        _newsSources.MultiColumn = true;
+        _newsSources.ColumnWidth = 135;
+        _newsSources.IntegralHeight = false;
+        _newsSources.Size = new Size(552, 82);
+        _newsSources.BackColor = Theme.Panel;
+        _newsSources.ForeColor = Theme.Text;
+        Place(p, _newsSources, 12, 154);
+
+        Place(p, Lbl("Другие ленты · один адрес RSS/Atom или reddit:<sub> на строку"), 12, 256);
+        _extraNewsSources.Multiline = true;
+        _extraNewsSources.ScrollBars = ScrollBars.Vertical;
+        _extraNewsSources.WordWrap = false;
+        _extraNewsSources.Size = new Size(552, 124);
+        Place(p, _extraNewsSources, 12, 280);
     }
 
     private void BuildFontPage(Panel p)
@@ -722,6 +744,9 @@ internal sealed class SettingsForm : Form
 
         _netEnabled.Checked = c.Network.Enabled;
         _city.Text = c.Network.City;
+        foreach (var id in DataWiring.NewsIds)
+            _newsSources.Items.Add(id, c.Network.News.Contains(id));
+        _extraNewsSources.Lines = c.Network.News.Except(DataWiring.NewsIds).ToArray();
 
         FillFontCombo(c.Text.Font);
     }
@@ -773,6 +798,21 @@ internal sealed class SettingsForm : Form
             _tabs.SelectedIndex = problem.Contains("сцен") ? TabScenes : TabEffects;
             return;
         }
+        var oldNews = _model.Config.Network.News;
+        var extra = _extraNewsSources.Lines.Select(line => line.Trim()).Where(line => line.Length > 0).ToArray();
+        int invalid = Array.FindIndex(extra, id => !oldNews.Contains(id) && !DataWiring.IsNewsSource(id));
+        if (invalid >= 0)
+        {
+            _tabs.SelectedIndex = TabNetwork;
+            MessageBox.Show(this, $"Проверь адрес или ID дополнительной ленты №{invalid + 1}.",
+                "PHOSPHOR", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            _extraNewsSources.Focus();
+            return;
+        }
+
+        var selected = _newsSources.CheckedItems.Cast<string>().Concat(extra).ToHashSet(StringComparer.Ordinal);
+        _model.Config.Network.News = oldNews.Where(selected.Contains)
+            .Concat(_newsSources.CheckedItems.Cast<string>()).Concat(extra).Distinct().ToList();
         ReadControls();
         try
         {
@@ -1112,6 +1152,7 @@ internal sealed class SettingsForm : Form
         if (specs is not null) labels.AddRange(specs.Select(s => LabelText(s.Name, s.Description)));
         _labelCol = LabelColumn(labels);
         if (id.Length > 0) _params.AddRow(SceneFontRow(id));
+        if (id == "torus") _params.AddRow(TorusModelRow());
         if (specs is null || specs.Count == 0)
         {
             _params.AddRow(NoteRow("у этой сцены нет настроек"));
@@ -1121,6 +1162,58 @@ internal sealed class SettingsForm : Form
     }
 
     private const string SceneFontLabel = "шрифт";
+
+    private Panel TorusModelRow()
+    {
+        const int pathX = 148;
+        var row = NewRow();
+        var browse = new Button { Text = "Выбрать OBJ…", Location = new Point(0, 2), Size = new Size(pathX - 8, 24) };
+        var box = new TextBox
+        {
+            AccessibleName = "Путь к файлу OBJ",
+            PlaceholderText = "Встроенный тор",
+            Text = _model.SceneString("torus", "modelFile"),
+            Location = new Point(pathX, 3),
+            Size = new Size(_resetX - pathX - 6, 24),
+        };
+        var reset = new ResetButton { Enabled = box.Text.Trim().Length > 0, Location = new Point(_resetX, 3), Size = new Size(28, 22) };
+        _tip.SetToolTip(box, box.Text);
+        box.TextChanged += (_, _) =>
+        {
+            var path = box.Text.Trim();
+            _model.SetSceneString("torus", "modelFile", path);
+            reset.Enabled = path.Length > 0;
+            _tip.SetToolTip(box, path);
+            OnParamEdited();
+        };
+        browse.Click += (_, _) =>
+        {
+            using var dialog = new OpenFileDialog
+            {
+                Title = "Выбрать модель для torus",
+                Filter = "Модели Wavefront OBJ (*.obj)|*.obj",
+                DefaultExt = "obj",
+                CheckFileExists = true,
+                RestoreDirectory = true,
+            };
+            string current = box.Text.Trim();
+            if (current.Length > 0)
+            {
+                string file = Path.Combine(AppContext.BaseDirectory, current);
+                string? directory = Path.GetDirectoryName(file);
+                if (Directory.Exists(directory)) dialog.InitialDirectory = directory;
+                if (File.Exists(file)) dialog.FileName = Path.GetFileName(file);
+            }
+            if (dialog.ShowDialog(this) == DialogResult.OK) box.Text = dialog.FileName;
+        };
+        reset.Click += (_, _) => box.Clear();
+        row.Controls.Add(browse);
+        row.Controls.Add(box);
+        row.Controls.Add(reset);
+        Theme.Apply(row);
+        _tip.SetToolTip(reset, "вернуть встроенный тор");
+        return row;
+    }
 
     /// <summary>Шрифт сцены (scenes.params.&lt;id&gt;.font). Первый пункт: «по умолчанию (шрифт сцены)» у IPreferredFont, иначе «общий (text.font)»; пусто — ключа нет.</summary>
     private Panel SceneFontRow(string sceneId)
@@ -1914,23 +2007,23 @@ internal sealed class SettingsForm : Form
     // ---------- Точки входа ----------
 
     /// <summary>Окно настроек для /c (с owner, если открыто из панели управления: /c:HWND).</summary>
-    public static void Open(PhosphorConfig config, IEnumerable<string> scenes, string cfgPath, nint ownerHwnd, Log log)
+    public static void Open(PhosphorConfig config, SceneRegistry scenes, string cfgPath, nint ownerHwnd, Log log)
     {
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
         Theme.ForceDarkNativeControls();
-        using var form = new SettingsForm(new SettingsModel(config, scenes), cfgPath, log, livePreview: true);
+        using var form = new SettingsForm(new SettingsModel(config, scenes.Ids, SettingsSpecs.FromCatalog(scenes)), cfgPath, log, livePreview: true);
         if (ownerHwnd != 0) form.ShowDialog(new WinOwner(ownerHwnd));
         else form.ShowDialog();
     }
 
     /// <summary>--settings-shot: PNG окна на вкладке tab без превью-процесса (вместо него — тёмная панель). Для проверки вёрстки.</summary>
-    public static int RenderShot(string pngPath, string tab, PhosphorConfig config, IEnumerable<string> scenes, Log log, string? overlay = null)
+    public static int RenderShot(string pngPath, string tab, PhosphorConfig config, SceneRegistry scenes, Log log, string? overlay = null)
     {
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
         Theme.ForceDarkNativeControls();
-        using var form = new SettingsForm(new SettingsModel(config, scenes), cfgPath: "(снимок)", log, livePreview: false);
+        using var form = new SettingsForm(new SettingsModel(config, scenes.Ids, SettingsSpecs.FromCatalog(scenes)), cfgPath: "(снимок)", log, livePreview: false);
         form.SelectTab(tab);
         // Оверлей для снимка вкладки «Оверлеи» (hud по умолчанию, vcr — OSD видика)
         if (overlay is not null) form._overlays.SelectId(overlay);

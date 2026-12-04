@@ -74,7 +74,7 @@ internal static class Catalog
         return r;
     }
 
-    private static IEnumerable<Type> Discover<T>(Assembly asm) =>
+    internal static IEnumerable<Type> Discover<T>(Assembly asm) =>
         asm.GetTypes()
            .Where(t => t.IsPublic && !t.IsAbstract && typeof(T).IsAssignableFrom(t) && t.GetConstructor(Type.EmptyTypes) is not null)
            .OrderBy(t => t.Name, StringComparer.Ordinal);

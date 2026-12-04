@@ -105,6 +105,28 @@ public class SettingsColumnScrollTests
     }
 
     [Fact]
+    public void Torus_Has_A_Visible_File_Picker_And_Keeps_Editable_Path()
+    {
+        OnSta(() =>
+        {
+            using var log = new Phosphor.App.Log();
+            var model = new SettingsModel(Defaults(), Catalog.Scenes().Ids, SettingsSpecs.FromCatalog());
+            const string saved = @"models\cube.obj";
+            model.SetSceneString("torus", "modelFile", saved);
+            using var form = SettingsForm.CreateForProbe(model, log);
+            var column = form.ProbeColumn("scenes", "torus");
+            var row = Assert.Single(column.Rows.Where(r => r.Controls.OfType<Button>().Any(b => b.Text == "Выбрать OBJ…")));
+            var picker = Assert.Single(row.Controls.OfType<Button>().Where(b => b.Text == "Выбрать OBJ…"));
+            var path = Assert.Single(row.Controls.OfType<TextBox>());
+            Assert.True(column.IsRowFullyVisible(row));
+            Assert.True(picker.Right < path.Left);
+            Assert.Equal(saved, path.Text);
+            path.Clear();
+            Assert.Equal("", model.SceneString("torus", "modelFile"));
+        });
+    }
+
+    [Fact]
     public void Effects_EveryBuiltinPreset_ColumnScrollsToEndAndBack_AtMinimumSize()
     {
         var failures = new List<string>();

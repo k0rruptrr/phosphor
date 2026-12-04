@@ -14,14 +14,13 @@ namespace Phosphor.App;
 /// </summary>
 internal static class Shot
 {
-    public static unsafe int Run(LaunchArgs args, PhosphorConfig config, Log log)
+    public static unsafe int Run(LaunchArgs args, PhosphorConfig config, SceneRegistry scenes, Log log)
     {
         using var win = ScreensaverWindow.CreateHidden(args.Width, args.Height);
         var gl = win.Gl;
         log.Info($"shot: GL {gl.GetStringS(StringName.Version)} / {gl.GetStringS(StringName.Renderer)}");
 
         using var presenter = new Presenter(gl);
-        var scenes = Catalog.Scenes();
         using var data = DataWiring.CreateHub(config, online: config.Network.Enabled, log);
         // Датчики без фонового потока: два синхронных замера с паузой 500 мс реального времени —
         // первый задаёт базу для дельт (CPU/сеть/диск), второй — полноценный снимок к концу прогона.

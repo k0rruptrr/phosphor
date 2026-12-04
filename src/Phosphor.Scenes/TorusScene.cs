@@ -7,7 +7,7 @@ namespace Phosphor.Scenes;
 /// Вращающийся 3D-тор из символов в духе donut.c (Andy Sloane, a1k0n.net/2011/07/20/donut-math.html).
 /// Z-буфер по 1/z, освещение по нормали, яркость → символ рампы.
 /// </summary>
-public sealed class TorusScene : IScene, IAudioReactive, ISceneParams
+public sealed partial class TorusScene : IScene, IAudioReactive, ISceneParams
 {
     // Параметры для окна настроек.
     public static readonly SceneParamSpec RateXSpec = new("rateX", SceneParamKind.Float, 0.9f, 0f, 4f, "вращение вокруг X, рад/с");
@@ -131,6 +131,7 @@ public sealed class TorusScene : IScene, IAudioReactive, ISceneParams
         float side = MathF.Min(cols * 10f, rows * 18f);
         _k1 = FillFraction * side / 13f;
         _ky = YScale * _k1;
+        InitModel(options);
 
         // Шаг по θ (вокруг трубы): фиксированный, по худшему случаю — ближний край, ooz = 0.5.
         float oozMax = 1f / (K2 - R2Base - R1);
@@ -239,6 +240,13 @@ public sealed class TorusScene : IScene, IAudioReactive, ISceneParams
 
         float[] zbuf = _zbuf, lum = _lum;
         int[] tag = _tag;
+        if (_model is not null)
+        {
+            RasterModel(_model, sa, ca, sb, cb);
+            PaintSamples(grid);
+            if (rows >= 10) grid.Text(2, rows - 2, "OBJ MODEL", _caption);
+            return;
+        }
         float[] cosT = CosTab, sinT = SinTab;
 
         // Адаптивный шаг по φ: экранный шаг ≈ K1 · ooz · r · dφ ≤ MaxSpacing  →  dφ = MaxSpacing / (K1 · ooz · r).
@@ -299,24 +307,7 @@ public sealed class TorusScene : IScene, IAudioReactive, ISceneParams
             }
         }
 
-        bool beat = _beatLeft > 0f;
-        float lift = beat ? BeatLift : 0f;
-        int rampBoost = beat ? 2 : 0;
-        bool rainbow = _mode == ColorMode.Rainbow;
-        Rgba[] fg = _fg;
-        for (int idx = 0; idx < zbuf.Length; idx++)
-        {
-            if (zbuf[idx] <= 0f) continue;
-
-            float l = lum[idx] + lift;
-            if (l > 1f) l = 1f;
-            int q = (int)(l * (Levels - 1) + 0.5f);
-            // Ступень рампы по яркости уровня: 12 ступеней, +2 на ударе.
-            int k = (q * Ramp.Length) / (Levels - 1) + rampBoost;
-            if (k > Ramp.Length - 1) k = Ramp.Length - 1;
-            int fi = rainbow ? tag[idx] * Levels + q : q;
-            grid.Cells[idx] = new Cell(Ramp[k], fg[fi], Rgba.Black);
-        }
+        PaintSamples(grid);
 
         // Техническая подпись: тусклая, строка rows-2, отступ 2 от левого края.
         if (rows >= 10)
@@ -329,6 +320,28 @@ public sealed class TorusScene : IScene, IAudioReactive, ISceneParams
             n = Append(buf, n, " B=");
             n = AppendF2(buf, n, _angB);
             for (int i = 0; i < n; i++) grid.Put(2 + i, rows - 2, buf[i], _caption);
+        }
+    }
+
+    private void PaintSamples(CharGrid grid)
+    {
+        bool beat = _beatLeft > 0f;
+        float lift = beat ? BeatLift : 0f;
+        int rampBoost = beat ? 2 : 0;
+        bool rainbow = _mode == ColorMode.Rainbow;
+        Rgba[] fg = _fg;
+        for (int idx = 0; idx < _zbuf.Length; idx++)
+        {
+            if (_zbuf[idx] <= 0f) continue;
+
+            float l = _lum[idx] + lift;
+            if (l > 1f) l = 1f;
+            int q = (int)(l * (Levels - 1) + 0.5f);
+            // Ступень рампы по яркости уровня: 12 ступеней, +2 на ударе.
+            int k = (q * Ramp.Length) / (Levels - 1) + rampBoost;
+            if (k > Ramp.Length - 1) k = Ramp.Length - 1;
+            int fi = rainbow ? _tag[idx] * Levels + q : q;
+            grid.Cells[idx] = new Cell(Ramp[k], fg[fi], Rgba.Black);
         }
     }
 

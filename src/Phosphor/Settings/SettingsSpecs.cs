@@ -9,6 +9,9 @@ namespace Phosphor.App.Settings;
 /// </summary>
 public sealed class SettingsSpecs
 {
+    private static readonly SceneParamSpec SpherefieldAudioSpec = new("audio", SceneParamKind.Bool, 0f, 0f, 1f,
+        "реакция освещения на музыку");
+
     /// <summary>Параметры фильтра по id; null — у стадии нет настроек (например сеточный шаг mono).</summary>
     public Func<string, IReadOnlyList<ParamSpec>?> Filter { get; }
 
@@ -34,10 +37,10 @@ public sealed class SettingsSpecs
     }
 
     /// <summary>Из каталога приложения. Реестры создаются при первом обращении; фильтры, сцены и оверлеи создаются без Init (GL не нужен).</summary>
-    public static SettingsSpecs FromCatalog()
+    public static SettingsSpecs FromCatalog(SceneRegistry? sceneRegistry = null)
     {
         var filters = new Lazy<FilterRegistry>(() => Catalog.Filters());
-        var scenes = new Lazy<SceneRegistry>(() => Catalog.Scenes());
+        var scenes = new Lazy<SceneRegistry>(() => sceneRegistry ?? Catalog.Scenes());
         var overlays = new Lazy<IReadOnlyDictionary<string, Func<IOverlay>>>(() => Catalog.Overlays());
         var badges = new Lazy<IReadOnlyDictionary<string, Func<IBadge>>>(() => Catalog.Badges());
         return new SettingsSpecs(
@@ -51,7 +54,12 @@ public sealed class SettingsSpecs
             {
                 if (!scenes.Value.Has(id)) return null;
                 var scene = scenes.Value.Create(id);
-                try { return (scene as ISceneParams)?.Params; }
+                try
+                {
+                    var specs = (scene as ISceneParams)?.Params;
+                    // В тишине этот переключатель не меняет кадр. Реакция проверяется аудиотестом сцены.
+                    return scene.Id == "spherefield" && specs is not null ? [.. specs, SpherefieldAudioSpec] : specs;
+                }
                 finally { (scene as IDisposable)?.Dispose(); }
             },
             id =>

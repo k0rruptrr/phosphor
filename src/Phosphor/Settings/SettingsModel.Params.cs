@@ -79,6 +79,7 @@ public sealed partial class SettingsModel
         var specs = SceneSpecs(sceneId);
         if (specs is null || specs.Count == 0) return;
         Config.Scenes.Params = KeyedReset(Config.Scenes.Params, sceneId, specs);
+        if (sceneId == "torus") SetSceneString(sceneId, "modelFile", "");
     }
 
     /// <summary>Значение параметра из root[key] (общее для сцен и оверлеев): из конфига или умолчание.</summary>

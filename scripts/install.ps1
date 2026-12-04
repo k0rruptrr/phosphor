@@ -144,6 +144,28 @@ if (Test-Path -LiteralPath $logoSrc -PathType Container) {
     Write-Host "WARNING: no logo folder in $srcDir - badge logo not installed"
 }
 
+# Release-supplied packs live next to the app; user packs have their own directory.
+$scenesSrc = Join-Path $srcDir 'scenes'
+if (Test-Path -LiteralPath $scenesSrc -PathType Container) {
+    $scenesDst = Join-Path $dstDir 'scenes'
+    $packs = @(Get-ChildItem -LiteralPath $scenesSrc -File -Filter '*.Scene.dll')
+    if ($PSCmdlet.ShouldProcess($scenesDst, 'Create bundled scenes folder')) {
+        New-Item -ItemType Directory -Force -Path $scenesDst | Out-Null
+    }
+    foreach ($pack in $packs) {
+        if ($PSCmdlet.ShouldProcess((Join-Path $scenesDst $pack.Name), 'Copy bundled scene')) {
+            Copy-Item -LiteralPath $pack.FullName -Destination $scenesDst -Force
+        }
+    }
+    if (Test-Path -LiteralPath $scenesDst -PathType Container) {
+        foreach ($oldPack in (Get-ChildItem -LiteralPath $scenesDst -File -Filter '*.Scene.dll')) {
+            if ($oldPack.Name -notin $packs.Name -and $PSCmdlet.ShouldProcess($oldPack.FullName, 'Remove retired bundled scene')) {
+                Remove-Item -LiteralPath $oldPack.FullName -Force
+            }
+        }
+    }
+}
+
 # 2. Save previous screensaver settings (only once, so re-install does not overwrite the backup)
 if (Test-Path -LiteralPath $prevFile) {
     Write-Host "Backup of previous settings already exists, keeping it: $prevFile"

@@ -40,6 +40,8 @@ internal static class Program
             var cfgPath = args.ConfigPath is { Length: > 0 } custom ? Path.GetFullPath(custom) : Path.Combine(AppContext.BaseDirectory, "phosphor.json");
             var config = PhosphorConfig.Load(cfgPath, warnings);
             foreach (var w in warnings) log.Warn(w);
+            var scenes = Catalog.Scenes();
+            ExternalScenes.Register(scenes, log);
 
             // Геометрия кинескопа ушла из пресетов в экран (screen): убираем старые ключи crt в памяти во всех режимах
             var notes = new List<string>();
@@ -52,7 +54,7 @@ internal static class Program
             // Файл сохраняется только в этих режимах; миграция экрана сохраняется вместе с ними.
             if (args.Mode is LaunchMode.Screensaver or LaunchMode.Windowed or LaunchMode.Configure)
             {
-                bool scenesMigrated = config.MigrateScenes(Catalog.Scenes().Ids, notes);
+                bool scenesMigrated = config.MigrateScenes(scenes.Ids, notes);
                 bool presetsMigrated = config.MigratePresets(notes);
                 if (scenesMigrated || presetsMigrated || screenMigrated || tvMigrated || splitMigrated)
                 {
@@ -65,10 +67,10 @@ internal static class Program
 
             return args.Mode switch
             {
-                LaunchMode.Configure => Configure(args, config, cfgPath, log),
-                LaunchMode.Shot => Shot.Run(args, config, log),
-                LaunchMode.SettingsShot => Settings.SettingsForm.RenderShot(args.ShotPath!, args.SettingsTab ?? "scenes", config, Catalog.Scenes().Ids, log),
-                _ => RunInteractive(args, config, log),
+                LaunchMode.Configure => Configure(args, config, cfgPath, scenes, log),
+                LaunchMode.Shot => Shot.Run(args, config, scenes, log),
+                LaunchMode.SettingsShot => Settings.SettingsForm.RenderShot(args.ShotPath!, args.SettingsTab ?? "scenes", config, scenes, log),
+                _ => RunInteractive(args, config, scenes, log),
             };
         }
         catch (Exception e)
@@ -82,14 +84,14 @@ internal static class Program
     }
 
     /// <summary>/c[:HWND] — окно настроек (WinForms). HWND — владелец (модальность к панели управления).</summary>
-    private static int Configure(LaunchArgs args, PhosphorConfig config, string cfgPath, Log log)
+    private static int Configure(LaunchArgs args, PhosphorConfig config, string cfgPath, SceneRegistry scenes, Log log)
     {
         if (!File.Exists(cfgPath)) File.WriteAllText(cfgPath, PhosphorConfig.DefaultJson);
-        Settings.SettingsForm.Open(config, Catalog.Scenes().Ids, cfgPath, args.ParentHwnd, log);
+        Settings.SettingsForm.Open(config, scenes, cfgPath, args.ParentHwnd, log);
         return 0;
     }
 
-    private static int RunInteractive(LaunchArgs args, PhosphorConfig config, Log log)
+    private static int RunInteractive(LaunchArgs args, PhosphorConfig config, SceneRegistry scenes, Log log)
     {
         using var win = args.Mode switch
         {
@@ -113,7 +115,7 @@ internal static class Program
         data.RegisterLive("phosphor", () => phSnap is null ? null : (phSnap, phVer));
         var overlays = Catalog.Overlays();
         log.Info($"оверлеи: {(overlays.Count == 0 ? "нет" : string.Join(", ", overlays.Keys))}");
-        using var shared = new Shared(gl, config, Catalog.Scenes(), Catalog.Filters(), overlays, data, new Random(args.Seed ^ Environment.TickCount), log) { GridPasses = Catalog.GridPasses(), Badges = Catalog.Badges() };
+        using var shared = new Shared(gl, config, scenes, Catalog.Filters(), overlays, data, new Random(args.Seed ^ Environment.TickCount), log) { GridPasses = Catalog.GridPasses(), Badges = Catalog.Badges() };
 
         var slots = BuildSlots(win, args, shared, cellH);
         // Шлейф (screen.trail): свой буфер на слот; при trail = 0 ничего не выделяется и не рисуется

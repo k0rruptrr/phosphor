@@ -8,7 +8,7 @@ public enum Pick { Off, On, Favorite }
 
 /// <summary>
 /// Логика окна настроек без UI. Правится загруженный PhosphorConfig целиком, поэтому поля,
-/// которых в окне нет (пресеты, params, network.news и т.д.), при сохранении не теряются.
+/// которых в окне нет (например, network.flightStations), при сохранении не теряются.
 /// Инвариант: Favorites ⊆ Enabled (для сцен и для пресетов).
 /// </summary>
 public sealed partial class SettingsModel

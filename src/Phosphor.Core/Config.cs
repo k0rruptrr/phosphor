@@ -317,7 +317,7 @@ public sealed class PhosphorConfig
       "scenes": {
         "enabled": ["matrix", "starfield", "pipes", "doomfire", "life", "dvd", "aquarium",
                     "teletext", "teletype", "weatherboard", "torus", "grayscott", "voxel", "boids",
-                    "plasma", "rotozoom", "tunnel", "cracktro", "boing", "c64load", "mandelbrot", "satellite", "organism", "sattv", "scope", "bbs", "radar", "fires", "spectrum", "vumeter", "mediaplayer", "splitflap", "nixie", "worldclock", "analogclock", "drone", "ekg", "seismo", "divergence", "orrery", "metro", "topo", "pcb", "sorting", "maze", "tetris", "lavalamp"],
+                    "plasma", "rotozoom", "tunnel", "cracktro", "boing", "c64load", "mandelbrot", "satellite", "organism", "sattv", "scope", "bbs", "radar", "fires", "spectrum", "vumeter", "mediaplayer", "splitflap", "nixie", "worldclock", "analogclock", "drone", "ekg", "seismo", "divergence", "orrery", "metro", "topo", "pcb", "sorting", "maze", "tetris", "lavalamp", "spherefield", "puppetfield", "motivation", "pulsar", "prism", "currents"],
         "speed": 1.0,
         "palette": "default",
         "params": {
@@ -468,7 +468,7 @@ public sealed class NetworkConfig
     public bool Enabled { get; set; } = true;
     /// <summary>Город для погоды — любое название (геокодер Open-Meteo), например "Москва", "Berlin".</summary>
     public string City { get; set; } = "Москва";
-    /// <summary>Источники новостей по id (список — в Phosphor.Data). Неизвестные — пропускаются с предупреждением.</summary>
+    /// <summary>Id встроенных источников новостей и HTTP(S)-адреса пользовательских RSS/Atom-лент.</summary>
     public List<string> News { get; set; } = new() { "nplus1", "naked", "habr", "nasa", "esa", "hn", "tass", "bbc" };
     /// <summary>Каналы телетекста по id.</summary>
     public List<string> Teletext { get; set; } = new() { "svt", "nos" };
