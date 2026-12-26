@@ -115,6 +115,28 @@ public sealed class TeletextSceneTests
         _out.WriteLine(SceneContract.Dump(SceneContract.Snap(s, Cols, Rows), "teletext-page"));
     }
 
+    [Fact]
+    public void RefreshDoesNotRestartHoldAndEachRoundIsShuffled()
+    {
+        var scene = new TeletextScene();
+        scene.Init(Cols, Rows, new Random(17), new SceneOptions());
+        var data = Teletext(Enumerable.Range(100, 8).Select(n => MakePage(n, "NOS", "NL", $"P{n}")).ToArray());
+        var shown = new List<string>();
+        for (int i = 0; i < 24; i++)
+        {
+            scene.OnData("teletext", data);
+            shown.Add(RowText(SceneContract.Snap(scene, Cols, Rows), PageTop));
+            scene.Update(11);
+            scene.OnData("teletext", data);
+            scene.Update(10);
+            scene.Update(1.3f);
+            scene.Update(.5f);
+        }
+        foreach (var round in shown.Chunk(8)) Assert.Equal(8, round.Distinct().Count());
+        Assert.False(shown.Take(8).SequenceEqual(shown.Skip(8).Take(8)));
+        for (int i = 4; i < shown.Count; i++) Assert.DoesNotContain(shown[i], shown.Skip(i - 4).Take(4));
+    }
+
     private static TeletextSnapshot Teletext(params TeletextPage[] pages) =>
         new(pages, DateTimeOffset.Now, false);
 

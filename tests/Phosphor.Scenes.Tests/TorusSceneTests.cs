@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.Text.Json;
 using Phosphor.Core;
 using Xunit.Abstractions;
@@ -136,6 +137,46 @@ public sealed class TorusSceneTests
 
         Assert.True(sumBeat > sumQuiet,
             $"удар не усилил яркость: без удара {sumQuiet / 5:F1}, с ударом {sumBeat / 5:F1}");
+    }
+
+    [Fact]
+    public void RotationAndRadiusStayContinuousAcrossBeatsAndSilence()
+    {
+        var scene = SceneContract.Make(() => new TorusScene(), 100, 40, 44);
+        var grid = new CharGrid(100, 40);
+        var previous = ReadPose();
+        float maxRadius = previous.Radius;
+
+        for (int frame = 0; frame < 250; frame++)
+        {
+            // Тишина, стабильный бит, перепады баса и резкое отключение звука.
+            bool active = frame is >= 30 and < 160;
+            float bass = frame < 120 ? 0.65f : frame % 2;
+            var audio = active ? Beat(bass) with { Beat = frame % 30 == 0 } : AudioFrame.Silent;
+            ((IAudioReactive)scene).OnAudio(audio);
+            scene.Update(SceneContract.Dt);
+
+            var pose = ReadPose();
+            Assert.InRange(MathF.IEEERemainder(pose.AngleX - previous.AngleX, MathF.Tau), 0.005f, 0.04f);
+            Assert.InRange(MathF.IEEERemainder(pose.AngleZ - previous.AngleZ, MathF.Tau), -0.001f, 0.03f);
+            Assert.InRange(MathF.Abs(pose.Radius - previous.Radius), 0f, 0.04f);
+            maxRadius = MathF.Max(maxRadius, pose.Radius);
+            previous = pose;
+        }
+
+        Assert.InRange(maxRadius, 2.12f, 2.40f);
+        Assert.InRange(previous.Radius, 2f, 2.01f);
+
+        (float Radius, float AngleX, float AngleZ) ReadPose()
+        {
+            scene.Draw(grid);
+            var caption = new string(grid.Cells.Skip((grid.Rows - 2) * grid.Cols).Take(grid.Cols)
+                .Select(cell => cell.Ch).ToArray());
+            var fields = caption.Split('=', ' ');
+            var values = fields.Where(value => float.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out _))
+                .Select(value => float.Parse(value, CultureInfo.InvariantCulture)).ToArray();
+            return (values[1], values[2], values[3]);
+        }
     }
 
     [Fact]

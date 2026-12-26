@@ -208,11 +208,34 @@ public sealed class FlightSourceTests
     }
 
     [Fact]
-    public void Interval_IsSixtySeconds()
+    public void PollingLeavesHeadroomBelowFiveHundredDailyRequests()
     {
         var src = new FlightSource(() => null, 100, Stations);
-        Assert.Equal(TimeSpan.FromSeconds(60), src.Interval);
+        Assert.Equal(360, TimeSpan.FromDays(1) / src.Interval);
         Assert.Equal("flights", src.Key);
+    }
+
+    [Theory]
+    [InlineData("7200", 7200)]
+    [InlineData("10", 240)]
+    [InlineData(null, 900)]
+    public async Task RateLimitPreservesRetryDelay(string? after, int seconds)
+    {
+        using var client = new HttpClient(new LimitedHttp(after));
+        var src = new FlightSource(() => Moscow, 100, Stations);
+        var error = await Assert.ThrowsAsync<RateLimitException>(() => src.FetchAsync(client, default));
+        Assert.Equal(TimeSpan.FromSeconds(seconds), error.Delay);
+        Assert.Equal(HttpStatusCode.TooManyRequests, error.StatusCode);
+    }
+
+    private sealed class LimitedHttp(string? after) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            var response = new HttpResponseMessage(HttpStatusCode.TooManyRequests);
+            if (after != null) response.Headers.Add("Retry-After", after);
+            return Task.FromResult(response);
+        }
     }
 
     /// <summary>Живая проверка: один реальный запрос к Белграду. Не входит в обычный прогон (--filter "Category!=Live").</summary>

@@ -38,7 +38,10 @@ public sealed class TeletextScene : IScene, ITextScene, IDataScene, IPreferredRo
     private string[] _chanName = Array.Empty<string>();
     private string[] _langName = Array.Empty<string>();
     private int[] _chanNo = Array.Empty<int>();
-    private int[] _order = Array.Empty<int>();   // порядок показа (индексы в _pages), перемешан в OnData
+    private int[] _order = Array.Empty<int>();
+    private readonly List<(string Channel, int Page, int Sub)> _recent = new();
+    private int _current;
+    private IReadOnlyList<TeletextPage>? _pending;
     private int _pos, _nextPos;                  // позиции в _order: текущая и следующая
     private int _phase;                          // 0 — показ, 1 — поиск, 2 — построчная смена
     private float _phaseT, _holdLeft;
@@ -57,6 +60,9 @@ public sealed class TeletextScene : IScene, ITextScene, IDataScene, IPreferredRo
         _langName = Array.Empty<string>();
         _chanNo = Array.Empty<int>();
         _order = Array.Empty<int>();
+        _recent.Clear();
+        _pending = null;
+        _current = 0;
         _pos = 0;
         _nextPos = 0;
         _phase = 0;
@@ -75,7 +81,8 @@ public sealed class TeletextScene : IScene, ITextScene, IDataScene, IPreferredRo
                 _clock = clock.Local;
                 break;
             case TeletextSnapshot tt when key == "teletext":
-                SetPages(tt.Pages);
+                if (_phase == 0) SetPages(tt.Pages);
+                else _pending = tt.Pages; // завершаем поиск и развёртку старого снимка
                 break;
         }
     }
@@ -95,6 +102,7 @@ public sealed class TeletextScene : IScene, ITextScene, IDataScene, IPreferredRo
                 if (_holdLeft <= 0f)
                 {
                     _nextPos = (_pos + 1) % n;
+                    if (_nextPos == 0) Shuffle();
                     _phase = 1;
                     _phaseT = 0f;
                 }
@@ -112,9 +120,16 @@ public sealed class TeletextScene : IScene, ITextScene, IDataScene, IPreferredRo
                 if (_phaseT >= WipeTime)
                 {
                     _pos = _nextPos;
+                    _current = _order[_pos];
+                    Remember();
                     _phase = 0;
                     _phaseT = 0f;
                     _holdLeft = NextHold();
+                    if (_pending is { } pending)
+                    {
+                        _pending = null;
+                        SetPages(pending);
+                    }
                 }
                 break;
         }
@@ -135,7 +150,7 @@ public sealed class TeletextScene : IScene, ITextScene, IDataScene, IPreferredRo
             return;
         }
 
-        int cur = _order[_pos];
+        int cur = _current;
         TeletextPage p = _pages[cur];
 
         if (_phase == 2)
@@ -160,8 +175,32 @@ public sealed class TeletextScene : IScene, ITextScene, IDataScene, IPreferredRo
 
     private float NextHold() => _minHold + _rng.NextSingle() * HoldRange;
 
+    private static (string, int, int) Identity(TeletextPage p) => (p.Channel, p.Page, p.SubPage);
+
+    private void Remember()
+    {
+        var id = Identity(_pages[_current]);
+        _recent.Remove(id);
+        _recent.Add(id);
+        if (_recent.Count > 8) _recent.RemoveAt(0);
+    }
+
+    private void Shuffle()
+    {
+        // Сначала перемешиваем, затем стабильной сортировкой отодвигаем недавние страницы.
+        _rng.Shuffle(_order);
+        int window = Math.Min(_recent.Count, Math.Max(1, _pages.Length / 2));
+        _order = _order.OrderBy(i => _recent.IndexOf(Identity(_pages[i]), _recent.Count - window)).ToArray();
+    }
+
     private void SetPages(IReadOnlyList<TeletextPage> list)
     {
+        var previous = _pages.Length == 0 ? null : _pages[_current];
+        if (_pages.Length == list.Count && _pages.Select(Identity).SequenceEqual(list.Select(Identity)))
+        {
+            _pages = list.ToArray();
+            return;
+        }
         int n = list.Count;
         _pages = new TeletextPage[n];
         _chanName = new string[n];
@@ -184,18 +223,16 @@ public sealed class TeletextScene : IScene, ITextScene, IDataScene, IPreferredRo
             _chanNo[i] = k + 1;
         }
 
-        _order = new int[n];
-        for (int i = 0; i < n; i++) _order[i] = i;
-        for (int i = n - 1; i > 0; i--)
-        {
-            int j = _rng.Next(i + 1);
-            (_order[i], _order[j]) = (_order[j], _order[i]);
-        }
-
+        _order = Enumerable.Range(0, n).ToArray();
+        Shuffle();
         _pos = 0;
         _nextPos = 0;
-        _phase = 0;
-        _phaseT = 0f;
+        if (n == 0) return;
+        int keep = previous is null ? -1 : Array.FindIndex(_order, i => Identity(_pages[i]) == Identity(previous));
+        if (keep >= 0) (_order[0], _order[keep]) = (_order[keep], _order[0]);
+        _current = _order[0];
+        if (keep >= 0) return;
+        Remember();
         _holdLeft = NextHold();
     }
 

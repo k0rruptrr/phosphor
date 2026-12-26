@@ -76,11 +76,9 @@ public sealed class NewsSourceTests
     }
 
     [Fact]
-    public async Task Reddit_Atom_Parsed()
+    public void RetiredRedditShortcutDoesNotRequestDiscontinuedFeed()
     {
-        var snap = await FetchFixture("reddit:worldnews", "reddit.com/r/worldnews/top/.rss", "news-reddit-worldnews.xml");
-        AssertCommon(snap, "R/WORLDNEWS", "en");
-        Assert.Null(NewsCatalog.Create("reddit:bad/sub"));
+        Assert.Null(NewsCatalog.Create("reddit:worldnews"));
     }
 
     [Fact]
@@ -157,7 +155,6 @@ public sealed class NewsSourceLiveTests
     [Theory]
     [InlineData("tass")]
     [InlineData("bbc")]
-    [InlineData("reddit:worldnews")]
     [InlineData("nplus1")]
     [InlineData("habr")]
     [InlineData("naked")]
@@ -166,12 +163,13 @@ public sealed class NewsSourceLiveTests
     [InlineData("hn")]
     public async Task Live_Three_Headlines(string id)
     {
-        using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(20) };
+        using var http = CurlHttp.LiveClient(TimeSpan.FromSeconds(20));
         http.DefaultRequestHeaders.UserAgent.ParseAdd("PHOSPHOR-screensaver/0.1 (ascii screensaver; personal use)");
         var src = NewsCatalog.Create(id);
         Assert.NotNull(src);
 
         var snap = Assert.IsType<NewsSnapshot>(await src!.FetchAsync(http, CancellationToken.None));
+        Assert.True(snap.Items.Count >= 3, $"{id}: получено только {snap.Items.Count} заголовков");
         _out.WriteLine($"== {id} ({snap.Items.Count} шт.)");
         foreach (var it in snap.Items.Take(3))
             _out.WriteLine($"[{it.Source}] {it.Published:yyyy-MM-dd HH:mm zzz} {it.Title}");

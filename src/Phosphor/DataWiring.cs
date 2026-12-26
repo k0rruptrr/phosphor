@@ -27,8 +27,10 @@ internal static class DataWiring
         var newsNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var id in net.News)
         {
-            if (NewsCatalog.Create(id) is not { } source)
-                log.Warn("data: неверный источник новостей. Укажите id встроенной ленты, reddit:<sub> или адрес HTTP(S).");
+            if (id?.StartsWith("reddit:", StringComparison.OrdinalIgnoreCase) == true)
+                log.Warn("data: Reddit прекратил поддержку RSS. Замените reddit:<sub> на адрес действующей RSS/Atom-ленты.");
+            else if (NewsCatalog.Create(id ?? "") is not { } source)
+                log.Warn("data: неверный источник новостей. Укажите id встроенной ленты или адрес HTTP(S).");
             else if (newsNames.Add(source.Name)) sources.Add(source);
         }
         if (!string.IsNullOrWhiteSpace(net.City)) sources.Add(new WeatherSource(net.City, net.Lat, net.Lon));
@@ -39,10 +41,10 @@ internal static class DataWiring
             var stations = FlightSource.ParseStations(net.FlightStations, m => log.Warn($"data: {m}"));
             sources.Add(new FlightSource(where, net.FlightRadiusNm, stations));
         }
-        foreach (var ch in net.Teletext)
+        foreach (var ch in net.Teletext.Distinct(StringComparer.OrdinalIgnoreCase))
         {
-            if (TeletextSource.Create(ch) is { } s) sources.Add(s);
-            else log.Warn($"data: неизвестный канал телетекста '{ch}' (есть: nos, svt)");
+            if (TeletextSource.Create(ch?.ToLowerInvariant() ?? "") is { } s) sources.Add(s);
+            else log.Warn($"data: неизвестный канал телетекста '{ch}' (есть: nos, svt, ard, rtve)");
         }
         foreach (var id in net.Satellite)
         {

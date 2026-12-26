@@ -9,88 +9,141 @@ using Phosphor.Core;
 namespace Phosphor.Data;
 
 /// <summary>
-/// Телетекст голландского NOS и шведского SVT Text: страницы → нормализованная сетка 40×25 (TeletextPage).
-/// Палитра — классическая 0..7 (чёрный, красный, зелёный, жёлтый, синий, пурпурный, голубой, белый).
-/// Мозаика NOS — сущности &#xF0NN;. Мозаика SVT — картинки 13×16 px (GIF) одного символа, разбираются в 2×3 секстели.
+/// NOS и SVT передают разметку экрана, ARD и RTVE — текстовую веб-версию.
+/// Каждый канал обновляется и кешируется независимо.
 /// </summary>
-public sealed class TeletextSource : IDataSource
+public sealed partial class TeletextSource : IDataSource, IRestorable
 {
-    private const int Rows = 25;
-    private const int Cols = 40;
-    private const byte White = 7;
-    private const byte Black = 0;
-
-    private static readonly int[] NosPages = { 100, 101, 102, 103, 104, 105, 106, 110, 601, 702 };
-    private static readonly int[] SvtPages = { 100, 101, 102, 103, 104, 300, 400 };
-
-    private const int MaxNewGifsPerUpdate = 150;
+    private const int Rows = 25, Cols = 40;
+    private const byte White = 7, Black = 0;
+    private const int MaxNewGifsPerUpdate = 24;
+    private const int CacheSize = 12;
     private static readonly TimeSpan GifPause = TimeSpan.FromMilliseconds(100);
 
     private readonly string _channel;
-    private readonly int[] _pages;
-
-    /// <summary>Пауза между запросами страниц канала. По умолчанию 1.5 с; тесты ставят ноль.</summary>
+    private readonly HashSet<int> _numbers;
+    private TeletextPage[] _recent = [];
     public TimeSpan Delay { get; set; } = TimeSpan.FromMilliseconds(1500);
+    public TimeSpan Timeout => TimeSpan.FromSeconds(7);
 
-    private TeletextSource(string channel, int[] pages)
+    private TeletextSource(string channel, int[] sections)
     {
         _channel = channel;
-        _pages = pages;
+        _numbers = [.. sections];
     }
 
-    /// <summary>"nos" | "svt"; для других каналов — null.</summary>
+    // Стартовые указатели разделов. Остальные номера узнаём из ссылок самих страниц.
     public static TeletextSource? Create(string channel) => channel switch
     {
-        "nos" => new TeletextSource("nos", NosPages),
-        "svt" => new TeletextSource("svt", SvtPages),
+        "nos" => new(channel, [100, 101, 200, 501, 601, 702, 800]),
+        "svt" => new(channel, [100, 101, 104, 300, 400, 700]),
+        "ard" => new(channel, [100, 101, 200, 300, 401, 500, 600, 870]),
+        "rtve" => new(channel, [100, 101, 300, 400, 460, 600, 800, 860]),
         _ => null,
     };
 
     public string Key => "teletext";
     public string Name => "teletext." + _channel;
-    public TimeSpan Interval => TimeSpan.FromMinutes(10);
+    public TimeSpan Interval => TimeSpan.FromMinutes(6);
+
+    public void Restore(DataSnapshot cached)
+    {
+        if (cached is TeletextSnapshot tt)
+            _recent = tt.Pages.DistinctBy(p => p.Page).Take(CacheSize).ToArray();
+    }
+
+    private int Pick(HashSet<int> tried)
+    {
+        if (_recent.Length == 0 && tried.Count == 0) return 100;
+        // Сначала новые номера, среди них — разделы, которых ещё не было в этой пачке.
+        // Если новых нет, обновляем самую старую страницу.
+        int Recency(int number)
+        {
+            int index = Array.FindIndex(_recent, p => p.Page == number);
+            return index < 0 ? 0 : _recent.Length - index;
+        }
+        return _numbers.Except(tried)
+            .OrderBy(Recency)
+            .ThenBy(n => tried.Count(t => t / 100 == n / 100))
+            .ThenBy(_ => Random.Shared.Next())
+            .FirstOrDefault();
+    }
 
     public async Task<DataSnapshot?> FetchAsync(HttpClient http, CancellationToken ct)
     {
         var pages = new List<TeletextPage>();
+        var tried = new HashSet<int>();
         int newGifs = 0;
-        bool first = true;
-        foreach (var page in _pages)
+        while (tried.Count < 6 && pages.Count < 5)
         {
-            if (!first) await Task.Delay(Delay, ct);
-            first = false;
+            ct.ThrowIfCancellationRequested();
+            int number = Pick(tried);
+            if (number == 0) break;
+            if (tried.Count > 0) await Task.Delay(Delay, ct);
+            tried.Add(number);
             try
             {
-                var json = await http.GetStringAsync(PageUrl(page), ct);
-                if (_channel == "nos")
+                var raw = await http.GetStringAsync(PageUrl(number), ct);
+                TeletextPage page;
+                if (_channel == "svt")
                 {
-                    pages.Add(ParseNos(json, page));
+                    using var doc = JsonDocument.Parse(raw);
+                    if (doc.RootElement.GetArrayLength() == 0 ||
+                        doc.RootElement[0].GetProperty("num").ToString() != number.ToString()) continue;
+                    Discover(SvtHtml(raw), "href=\"/");
+                    newGifs = await PrefetchGifsAsync(http, raw, newGifs, ct);
+                    page = ParseSvt(raw, number, GifBitsFromCache);
                 }
-                else
+                else if (_channel == "nos")
                 {
-                    newGifs = await PrefetchGifsAsync(http, json, newGifs, ct);
-                    pages.Add(ParseSvt(json, page, GifBitsFromCache));
+                    using var doc = JsonDocument.Parse(raw);
+                    Discover(doc.RootElement.GetProperty("content").GetString() ?? "", "href=\"#");
+                    page = ParseNos(raw, number);
                 }
+                else page = ParseWeb(raw, number);
+
+                if (page.Chars.Skip(Cols).Count(char.IsLetterOrDigit) >= 12 &&
+                    !pages.Any(p => p.Chars.SequenceEqual(page.Chars))) pages.Add(page);
             }
-            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+            catch (HttpRequestException e) when (e.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.Gone)
             {
-                throw;
+                if (number != 100) _numbers.Remove(number);
             }
-            catch (Exception)
+            catch (Exception e) when (e is HttpRequestException or OperationCanceledException)
             {
-                // Неудачная страница пропускается, остальные всё равно нужны.
+                // При таймауте, 429 или недоступном узле сразу уступаем очередь следующему каналу.
+                if (pages.Count == 0) throw;
+                break;
+            }
+            catch (Exception e) when (e is JsonException or InvalidDataException or KeyNotFoundException
+                or InvalidOperationException or RegexMatchTimeoutException)
+            {
+                // Пустой ответ, заглушка или неожиданная разметка одной страницы.
             }
         }
 
         if (pages.Count == 0)
             throw new InvalidOperationException($"teletext.{_channel}: ни одна страница не загружена");
 
-        return new TeletextSnapshot(pages, DateTimeOffset.Now, false);
+        _recent = pages.Concat(_recent).DistinctBy(p => p.Page).Take(CacheSize).ToArray();
+        return new TeletextSnapshot(_recent, DateTimeOffset.Now, false);
     }
 
-    private string PageUrl(int page) => _channel == "nos"
-        ? "https://teletekst-data.nos.nl/json/" + page
-        : "https://api.texttv.nu/api/get/" + page + "?app=phosphor";
+    private void Discover(string html, string prefix)
+    {
+        foreach (Match m in Regex.Matches(html, Regex.Escape(prefix) + @"([1-8][0-9]{2})\b"))
+            _numbers.Add(int.Parse(m.Groups[1].Value));
+    }
+
+    private string PageUrl(int page) => _channel switch
+    {
+        "nos" => $"https://teletekst-data.nos.nl/json/{page}",
+        "svt" => $"https://api.texttv.nu/api/get/{page}?app=phosphor",
+        "ard" => $"https://www.ard-text.de/mobil/{page}",
+        "rtve" => $"https://www.rtve.es/teletexto/{page}/",
+        _ => throw new InvalidOperationException()
+    };
 
     // ───────────────────────── NOS ─────────────────────────
 
@@ -317,8 +370,9 @@ public sealed class TeletextSource : IDataSource
     private static readonly ConcurrentDictionary<string, int> GifBitsCache = new();
     private static readonly Regex GifIdRe = new(@"/chars/(\d+)\.gif", RegexOptions.Compiled);
 
-    private static string GifCacheDir => Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Phosphor", "cache", "ttgif2");
+    private static string GifCacheDir => Environment.GetEnvironmentVariable("PHOSPHOR_CACHE_DIR") is { Length: > 0 } root
+        ? Path.Combine(root, "ttgif2")
+        : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Phosphor", "cache", "ttgif2");
 
     /// <summary>Ключ кеша; null — URL не похож на GIF мозаики.</summary>
     private static string? GifKey(string url, byte bg)
@@ -364,13 +418,14 @@ public sealed class TeletextSource : IDataSource
         return list;
     }
 
-    /// <summary>Скачать GIF, которых ещё нет в кеше (не больше 150 за обновление, пауза 100 мс).</summary>
+    /// <summary>Догружаем недостающую мозаику с общим лимитом для всей пачки.</summary>
     private static async Task<int> PrefetchGifsAsync(HttpClient http, string json, int newSoFar, CancellationToken ct)
     {
         foreach (var (url, bg) in SvtImageCells(SvtHtml(json)).Distinct())
         {
             var key = GifKey(url, bg);
-            if (key is null || GifBitsFromCache(url, bg) is not null) continue;
+            if (key is null || GifBitsFromCache(url, bg) is not null ||
+                !url.StartsWith("https://l.texttv.nu/storage/chars/", StringComparison.OrdinalIgnoreCase)) continue;
             if (newSoFar >= MaxNewGifsPerUpdate) break;
             newSoFar++;
             try
@@ -389,7 +444,8 @@ public sealed class TeletextSource : IDataSource
             }
             catch (Exception)
             {
-                // GIF не скачан — ячейка пустая, повторим в следующем обновлении.
+                // Не задерживаем остальные каналы, если сервер мозаики недоступен.
+                return MaxNewGifsPerUpdate;
             }
         }
         return newSoFar;
@@ -564,17 +620,5 @@ public sealed class TeletextSource : IDataSource
 
         public TeletextPage ToPage(string channel, string lang, int page) =>
             new(channel, lang, page, 0, Rows, Cols, _chars, _fg, _bg, _mosaic);
-    }
-}
-
-/// <summary>Склейка страниц всех каналов телетекста в один снимок.</summary>
-public static class TeletextCatalog
-{
-    public static DataSnapshot? Merge(IReadOnlyList<DataSnapshot> perSource)
-    {
-        var parts = perSource.OfType<TeletextSnapshot>().ToList();
-        if (parts.Count == 0) return null;
-        var pages = parts.SelectMany(p => p.Pages).ToList();
-        return new TeletextSnapshot(pages, parts.Max(p => p.FetchedAt), parts.All(p => p.FromCache));
     }
 }

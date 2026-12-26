@@ -10,9 +10,18 @@ namespace Phosphor.Data.Tests;
 /// </summary>
 public sealed class CurlHttp : HttpMessageHandler
 {
+    // Сохраняем штатный HttpClient в обычных запусках и CI.
+    public static HttpClient LiveClient(TimeSpan timeout)
+    {
+        var client = Environment.GetEnvironmentVariable("PHOSPHOR_TEST_HTTP") == "curl"
+            ? new HttpClient(new CurlHttp()) : new HttpClient();
+        client.Timeout = timeout;
+        return client;
+    }
+
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
     {
-        var url = request.RequestUri!.ToString();
+        var url = request.RequestUri!.AbsoluteUri;
         var tmp = Path.GetTempFileName();
         try
         {
@@ -23,6 +32,11 @@ public sealed class CurlHttp : HttpMessageHandler
                 CreateNoWindow = true,
             };
             psi.ArgumentList.Add("-sS");
+            psi.ArgumentList.Add("--location");
+            psi.ArgumentList.Add("--max-redirs");
+            psi.ArgumentList.Add("5");
+            psi.ArgumentList.Add("--proto");
+            psi.ArgumentList.Add("=http,https");
             psi.ArgumentList.Add("-m");
             psi.ArgumentList.Add("60");
             psi.ArgumentList.Add("-A");
@@ -34,6 +48,11 @@ public sealed class CurlHttp : HttpMessageHandler
             psi.ArgumentList.Add(url);
 
             using var p = Process.Start(psi) ?? throw new InvalidOperationException("curl.exe не запустился");
+            using var registration = ct.Register(() =>
+            {
+                try { if (!p.HasExited) p.Kill(); }
+                catch (InvalidOperationException) { }
+            });
             var codeText = await p.StandardOutput.ReadToEndAsync(ct);
             await p.WaitForExitAsync(ct);
             if (p.ExitCode != 0) throw new HttpRequestException($"curl: код {p.ExitCode} для {url}");

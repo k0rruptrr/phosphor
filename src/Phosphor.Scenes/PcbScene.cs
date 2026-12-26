@@ -6,39 +6,41 @@ using Phosphor.Core;
 namespace Phosphor.Scenes;
 
 /// <summary>
-/// Плата в CAD-программе: тёмно-зелёная маска, микросхемы, резисторы, конденсаторы, разъём и крепёжные отверстия.
-/// Автотрассировщик по волне Дейкстры (0°, 90°, 45°) прокладывает дорожки между выводами по списку цепей: медная
-/// дорожка появляется от вывода к выводу, переходы — через «○». Потом заливка земли штриховкой и новая плата.
+/// Автотрассировка процедурных плат с угловыми или скруглёнными дорожками на одном либо двух слоях.
+/// Поиск по Дейкстре резервирует маршрут цепи. В гибком режиме форма дорожки вычисляется внутри этого коридора.
+/// После разводки проявляется заливка, гибкая плата показывает подвижку компонента и начинается новый цикл.
 /// Звук: удар ускоряет трассировку, бас подсвечивает кончик текущей дорожки.
 /// </summary>
-public sealed class PcbScene : IScene, IAudioReactive, ISceneParams
+public sealed partial class PcbScene : IScene, IAudioReactive, ISceneParams
 {
     // Параметры для окна настроек.
     public static readonly SceneParamSpec RouteSpeedSpec = new("routeSpeed", SceneParamKind.Float, 1f, 0.2f, 5f, "скорость трассировки");
     public static readonly SceneParamSpec DensitySpec = new("density", SceneParamKind.Float, 0.6f, 0.3f, 1f, "сколько компонентов на плате");
     public static readonly SceneParamSpec LayersSpec = new("layers", SceneParamKind.Choice, 1f, 0f, 1f, "слои платы: один или два",
         new[] { "one", "two" });
-    private static readonly SceneParamSpec[] ParamList = { RouteSpeedSpec, DensitySpec, LayersSpec };
+    public static readonly SceneParamSpec RouterSpec = new("router", SceneParamKind.Choice, 0f, 0f, 2f,
+        "трассировка: авто, 45° или гибкая", new[] { "alternate", "kicad", "topor" });
+    private static readonly SceneParamSpec[] ParamList = { RouteSpeedSpec, DensitySpec, LayersSpec, RouterSpec };
 
     public IReadOnlyList<SceneParamSpec> Params => ParamList;
 
     public string Id => "pcb";
 
-    // Палитра: маска, медь, синий нижний слой, шелкография.
-    private static readonly Rgba MaskBg = Rgba.Hex(0x0B2A1B);
-    private static readonly Rgba StatusBg = Rgba.Hex(0x06140C);
-    private static readonly Rgba BodyBg = Rgba.Hex(0x061A11);      // корпус темнее маски
+    private readonly record struct BoardPalette(Rgba Mask, Rgba Panel, Rgba Body, Rgba Top, Rgba Bottom, Rgba Pad, Rgba Pour);
+    private static readonly BoardPalette AngledPalette = new(
+        Rgba.Hex(0x0C1324), Rgba.Hex(0x070D1A), Rgba.Hex(0x281629), Rgba.Hex(0xFF546A),
+        Rgba.Hex(0x50C4DE), Rgba.Hex(0xFFCA82), Rgba.Hex(0x262E4C));
+    private static readonly BoardPalette FlexiblePalette = new(
+        Rgba.Hex(0x252D2C), Rgba.Hex(0x0C1515), Rgba.Hex(0x172424), Rgba.Hex(0xFF566C),
+        Rgba.Hex(0x8DD45E), Rgba.Hex(0x8BA9F5), Rgba.Hex(0x3B5147));
+
     private static readonly Rgba BodyFg = Rgba.Hex(0x93AE9C);      // серо-зелёная шелкография корпуса
     private static readonly Rgba KeyFg = Rgba.Hex(0xD8F2E1);
     private static readonly Rgba LabelFg = Rgba.Hex(0xD8F2E1);
-    private static readonly Rgba PadFg = Rgba.Hex(0x9A6230);
-    private static readonly Rgba Copper = Rgba.Hex(0xFF9A3C);
     private static readonly Rgba CopperTip = Rgba.Hex(0xFFF4E0);
-    private static readonly Rgba BlueTrack = Rgba.Hex(0x6FB8E8);
     private static readonly Rgba ViaFg = Rgba.Hex(0xFFB060);
     private static readonly Rgba HoleFg = Rgba.Hex(0x4A7F5E);
     private static readonly Rgba FrameFg = Rgba.Hex(0x2E6B47);
-    private static readonly Rgba PourFg = Rgba.Hex(0x1F5C38);
     private static readonly Rgba HeaderFg = Rgba.Hex(0x7FC79A);
     private static readonly Rgba StatusFg = Rgba.Hex(0x9ED9B3);
     private static readonly Rgba DrcFg = Rgba.Hex(0xFF4040);
@@ -66,6 +68,9 @@ public sealed class PcbScene : IScene, IAudioReactive, ISceneParams
     private Random _rng = new(0);
     private float _speed = 1f, _routeSpeed = 1f, _density = 0.6f;
     private bool _two = true;
+    private string _router = "alternate";
+    private bool _flexible;
+    private BoardPalette _ink;
     private int _cols, _rows, _top, _bottom, _statusRow, _oy, _W, _H;
     private bool _header, _status;
 
@@ -110,6 +115,12 @@ public sealed class PcbScene : IScene, IAudioReactive, ISceneParams
         _routeSpeed = Math.Clamp(options.GetFloat(RouteSpeedSpec.Name, RouteSpeedSpec.Default), RouteSpeedSpec.Min, RouteSpeedSpec.Max);
         _density = Math.Clamp(options.GetFloat(DensitySpec.Name, DensitySpec.Default), DensitySpec.Min, DensitySpec.Max);
         _two = options.GetString(LayersSpec.Name, LayersSpec.Options![(int)LayersSpec.Default]) != "one";
+        _router = options.GetString(RouterSpec.Name, "alternate") switch
+        {
+            "kicad" => "kicad",
+            "topor" => "topor",
+            _ => "alternate",
+        };
 
         // Разметка: служебная строка сверху и снизу, рамка платы, внутри — поле трассировки.
         _cols = Math.Max(1, cols);
@@ -136,6 +147,7 @@ public sealed class PcbScene : IScene, IAudioReactive, ISceneParams
         _fp = new bool[n];
         _subTop = new byte[n];
         _subBot = new byte[n];
+        _outlineCells = new byte[n];
         _sCh = new char[n];
         _sFg = new Rgba[n];
         _sBg = new Rgba[n];
@@ -146,6 +158,7 @@ public sealed class PcbScene : IScene, IAudioReactive, ISceneParams
         _prev = new int[states];
         _pathCell = new int[states];
         _pathLayer = new int[states];
+        _flexPoints = new System.Numerics.Vector2[states];
         _hKey = new int[states * 9 + 2];
         _hVal = new int[states * 9 + 2];
         _gen = 0;
@@ -231,45 +244,47 @@ public sealed class PcbScene : IScene, IAudioReactive, ISceneParams
         bool board = _W >= 1 && _H >= 1;
         int tip = _phase == Phase.Route && _active && _revealPos > 0 ? _pathCell[_revealPos - 1] : -1;
         float tipK = 0.25f + 0.75f * _bass;
-        Rgba tipFg = Rgba.Lerp(Copper, CopperTip, tipK);
+        Rgba tipFg = Rgba.Lerp(_ink.Top, CopperTip, tipK);
+        float shift = ComponentShift();
 
         for (int y = 0; y < rows; y++)
         for (int x = 0; x < cols; x++)
         {
             char ch = ' ';
-            Rgba fg = MaskBg, bg = MaskBg;
+            Rgba fg = _ink.Mask, bg = _ink.Mask;
             if ((_header && y == 0) || (_status && y == _statusRow))
             {
-                bg = StatusBg;
+                bg = _ink.Panel;
             }
-            else if (board && (x == 0 || x == cols - 1) && y >= _top && y <= _bottom)
+            else if (!_flexible && board && (x == 0 || x == cols - 1) && y >= _top && y <= _bottom)
             {
                 fg = FrameFg;
                 ch = x == 0 ? (y == _top ? '┌' : y == _bottom ? '└' : '│') : (y == _top ? '┐' : y == _bottom ? '┘' : '│');
             }
-            else if (board && y >= _top && y <= _bottom && (y == _top || y == _bottom))
+            else if (!_flexible && board && (y == _top || y == _bottom))
             {
                 fg = FrameFg;
                 ch = '─';
             }
             else if (board && x >= 1 && x <= _W && y > _top && y < _bottom)
             {
-                int bi = x - 1, bj = y - _oy, idx = bj * _W + bi;
-                ch = _sCh[idx];
-                fg = _sFg[idx];
-                bg = _sBg[idx];
-                if (_pad[idx]) { /* выводы поверх дорожек */ }
-                else if (_via[idx]) { ch = '○'; fg = ViaFg; }
-                else if (_subTop[idx] != 0 || (_two && _subBot[idx] != 0))
+                int bi = x - 1, bj = y - _oy;
+                float rowShift = shift == 0f ? 0f : RowShift(bj, shift);
+                int idx = bj * _W + SourceColumn(bi, rowShift);
+                byte outline = _outlineCells[idx];
+                if (outline != InsideBoard)
                 {
-                    // Дорожки — секстели: объединение слоёв, цвет верхнего меди приоритетнее.
-                    byte bits = (byte)(_subTop[idx] | (_two ? _subBot[idx] : 0));
-                    ch = GlyphSet.Sextant(bits);
-                    fg = _subTop[idx] != 0 ? Copper : BlueTrack;
+                    bg = outline == 0 ? _ink.Panel : _ink.Mask;
+                    ch = GlyphSet.Sextant(outline);
+                    fg = FrameFg;
                 }
-                else if (_pour[idx] && _pourFrac > 0f && Hash(idx) < _pourFrac) { ch = '░'; fg = PourFg; }
-                if (idx == tip) { ch = '●'; fg = tipFg; }
+                else
+                {
+                    (ch, fg, bg) = DrawBoardCell(bi, bj, rowShift, idx);
+                    if (idx == tip) { ch = '●'; fg = tipFg; }
+                }
             }
+            else if (_flexible) bg = _ink.Panel;
             grid.Put(x, y, ch, fg, bg);
         }
 
@@ -277,26 +292,40 @@ public sealed class PcbScene : IScene, IAudioReactive, ISceneParams
         if (_header)
         {
             int hx = 3;
-            WriteStr(grid, ref hx, 0, "PCB REV C  AUTOROUTE  ", HeaderFg, StatusBg);
-            WriteStr(grid, ref hx, 0, _two ? "2 LAYER" : "1 LAYER", HeaderFg, StatusBg);
-            WriteStr(grid, ref hx, 0, "  BOARD ", HeaderFg, StatusBg);
-            WriteNum(grid, ref hx, 0, _boardNo % 100, 2, HeaderFg, StatusBg);
+            WriteStr(grid, ref hx, 0, _flexible ? "PCB  FLEX ROUTE  " : "PCB  45° ROUTE  ", HeaderFg, _ink.Panel);
+            WriteStr(grid, ref hx, 0, _two ? "2 LAYER" : "1 LAYER", HeaderFg, _ink.Panel);
+            WriteStr(grid, ref hx, 0, "  BOARD ", HeaderFg, _ink.Panel);
+            WriteNum(grid, ref hx, 0, _boardNo % 100, 2, HeaderFg, _ink.Panel);
+            if (_flexible) WriteStr(grid, ref hx, 0, _outlineName, HeaderFg, _ink.Panel);
         }
         if (_status)
         {
             int sx = 3;
-            WriteStr(grid, ref sx, _statusRow, "ROUTED ", StatusFg, StatusBg);
-            WriteNum(grid, ref sx, _statusRow, _routedOk, 1, StatusFg, StatusBg);
-            WriteStr(grid, ref sx, _statusRow, "/", StatusFg, StatusBg);
-            WriteNum(grid, ref sx, _statusRow, _netCount, 1, StatusFg, StatusBg);
-            WriteStr(grid, ref sx, _statusRow, "  VIAS ", StatusFg, StatusBg);
-            WriteNum(grid, ref sx, _statusRow, _vias, 1, StatusFg, StatusBg);
-            WriteStr(grid, ref sx, _statusRow, "  ", StatusFg, StatusBg);
+            WriteStr(grid, ref sx, _statusRow, "ROUTED ", StatusFg, _ink.Panel);
+            WriteNum(grid, ref sx, _statusRow, _routedOk, 1, StatusFg, _ink.Panel);
+            WriteStr(grid, ref sx, _statusRow, "/", StatusFg, _ink.Panel);
+            WriteNum(grid, ref sx, _statusRow, _netCount, 1, StatusFg, _ink.Panel);
+            WriteStr(grid, ref sx, _statusRow, "  VIAS ", StatusFg, _ink.Panel);
+            WriteNum(grid, ref sx, _statusRow, _vias, 1, StatusFg, _ink.Panel);
+            WriteStr(grid, ref sx, _statusRow, "  ", StatusFg, _ink.Panel);
             if (_drcT > 0f)
-                WriteStr(grid, ref sx, _statusRow, "DRC: CLEARANCE", ((int)(_t * 6f) & 1) == 0 ? DrcFg : StatusFg, StatusBg);
+                WriteStr(grid, ref sx, _statusRow, "DRC: CLEARANCE", ((int)(_t * 6f) & 1) == 0 ? DrcFg : StatusFg, _ink.Panel);
+            else if (_movingComponent >= 0 && _pourT is >= 1f and < 3.5f)
+                WriteStr(grid, ref sx, _statusRow, "RETENSION", StatusFg, _ink.Panel);
             else
-                WriteStr(grid, ref sx, _statusRow, "DRC OK", StatusFg, StatusBg);
+                WriteStr(grid, ref sx, _statusRow, _failed == 0 ? "DRC OK" : "OPEN NETS", StatusFg, _ink.Panel);
         }
+    }
+
+    private (char Ch, Rgba Fg, Rgba Bg) DrawBoardCell(int x, int y, float shift, int cell)
+    {
+        Rgba bg = _sBg[cell];
+        if (_pad[cell]) return (_sCh[cell], _sFg[cell], bg);
+        if (_via[cell]) return ('○', ViaFg, bg);
+        (byte top, byte bottom) = TrackPixels(x, y, shift, cell);
+        if ((top | bottom) != 0) return (GlyphSet.Sextant(top | bottom), top != 0 ? _ink.Top : _ink.Bottom, bg);
+        if (_pour[cell] && _pourFrac > 0f && Hash(cell) < _pourFrac) return ('░', _ink.Pour, bg);
+        return (_sCh[cell], _sFg[cell], bg);
     }
 
     // ───────────────────────── Генерация платы ─────────────────────────
@@ -304,6 +333,12 @@ public sealed class PcbScene : IScene, IAudioReactive, ISceneParams
     /// <summary>Новая плата: компоненты, выводы, список цепей. Аллокаций нет — массивы выделены в Init.</summary>
     private void Generate()
     {
+        _boardNo++;
+        _flexible = _router == "topor" || (_router == "alternate" && (_boardNo & 1) == 0);
+        _ink = _flexible ? FlexiblePalette : AngledPalette;
+        _movingComponent = -1;
+        _freeAngleSegments = 0;
+        BuildOutline();
         Array.Fill(_occTop, 0);
         Array.Fill(_occBot, 0);
         Array.Fill(_mTop, (byte)0);
@@ -317,8 +352,8 @@ public sealed class PcbScene : IScene, IAudioReactive, ISceneParams
         Array.Fill(_pour, false);
         Array.Fill(_fp, false);
         Array.Fill(_sCh, ' ');
-        Array.Fill(_sFg, MaskBg);
-        Array.Fill(_sBg, MaskBg);
+        Array.Fill(_sFg, _ink.Mask);
+        Array.Fill(_sBg, _ink.Mask);
         Array.Fill(_retried, false);
 
         _compCount = 0;
@@ -332,17 +367,16 @@ public sealed class PcbScene : IScene, IAudioReactive, ISceneParams
         _pauseT = 1f;
         _pourT = 0f;
         _pourFrac = 0f;
-        _boardNo++;
 
         if (_W < 8 || _H < 6) return;
 
         // Крепёжные отверстия по углам поля.
         if (_W >= 6 && _H >= 5)
         {
-            PlaceHole(1, 1);
-            PlaceHole(_W - 2, 1);
-            PlaceHole(1, _H - 2);
-            PlaceHole(_W - 2, _H - 2);
+            PlaceCornerHole(1, 1);
+            PlaceCornerHole(_W - 2, 1);
+            PlaceCornerHole(1, _H - 2);
+            PlaceCornerHole(_W - 2, _H - 2);
         }
 
         int target = (int)(_density * 50f + 0.5f);     // 0.6 → 30 компонентов
@@ -380,13 +414,15 @@ public sealed class PcbScene : IScene, IAudioReactive, ISceneParams
         int k = 2 + _rng.Next(5);                       // выводов с каждой стороны: 2..6, шаг 1 строка (DIP/SOIC)
         int name = _rng.Next(IcNames.Length);
         int refNo = ++_refU;
+        bool quad = _flexible && refNo % 3 == 1 && _W >= 24 && _H >= 14;
         int labelLen = 1 + DigitCount(refNo) + 1 + IcNames[name].Length;
         int w = Math.Max(8, labelLen + 1);
         int h = k + 2;                                  // корпус: строка над выводами, k строк выводов, строка под ними
         int x = 1 + _rng.Next(Math.Max(1, _W - w - 3));
         int y = 1 + _rng.Next(Math.Max(1, _H - h - 2));
         // Площадь: выводы слева и справа (x-1 и x+w), подпись сверху (y-1).
-        if (!FootprintFree(x - 1, y - 1, x + w, y + h - 1)) return;
+        int lastY = quad ? y + h : y + h - 1;
+        if (!FootprintFree(x - 1, y - 1, x + w, lastY)) return;
 
         for (int j = 0; j < h; j++)
         for (int i = 0; i < w; i++)
@@ -399,7 +435,7 @@ public sealed class PcbScene : IScene, IAudioReactive, ISceneParams
                 : (i == 0 && j == h - 1) ? '└' : (i == w - 1 && j == h - 1) ? '┘'
                 : (j == 0 || j == h - 1) ? '─' : '│';
             _sFg[c] = BodyFg;
-            _sBg[c] = BodyBg;
+            _sBg[c] = _ink.Body;
         }
         // Выемка сверху по центру и точка ключа у первого вывода.
         _sCh[y * _W + x + w / 2] = '◦';
@@ -407,12 +443,13 @@ public sealed class PcbScene : IScene, IAudioReactive, ISceneParams
         _sCh[(y + 1) * _W + x + 1] = '•';
         _sFg[(y + 1) * _W + x + 1] = KeyFg;
 
-        // Подпись «U3 ATMEGA» над корпусом, блокирует трассы (это тоже занятые клетки).
-        int cx = x;
-        StaticText(ref cx, y - 1, "U", LabelFg);
-        StaticNum(ref cx, y - 1, refNo, LabelFg);
-        StaticText(ref cx, y - 1, " ", LabelFg);
-        StaticText(ref cx, y - 1, IcNames[name], LabelFg);
+        // У четырёхстороннего корпуса маркировку переносим внутрь, освобождая место для верхних выводов.
+        int labelY = quad ? y + h / 2 : y - 1;
+        int cx = quad ? x + 1 : x;
+        StaticText(ref cx, labelY, "U", LabelFg);
+        StaticNum(ref cx, labelY, refNo, LabelFg);
+        StaticText(ref cx, labelY, " ", LabelFg);
+        StaticText(ref cx, labelY, IcNames[name], LabelFg);
 
         for (int i = 0; i < k; i++)
         {
@@ -420,7 +457,15 @@ public sealed class PcbScene : IScene, IAudioReactive, ISceneParams
             AddPad(x - 1, py, _compCount);
             AddPad(x + w, py, _compCount);
         }
-        AddComp(x - 1, y - 1, x + w, y + h - 1);
+        if (quad)
+        {
+            for (int i = 1; i < w - 1; i += 2)
+            {
+                AddPad(x + i, y - 1, _compCount);
+                AddPad(x + i, y + h, _compCount);
+            }
+        }
+        AddComp(x - 1, y - 1, x + w, lastY);
     }
 
     private void TryPassive()
@@ -438,7 +483,7 @@ public sealed class PcbScene : IScene, IAudioReactive, ISceneParams
             _body[c] = true;
             _sCh[c] = i == 1 ? '▒' : (cap ? '|' : i == 0 ? '[' : ']');
             _sFg[c] = BodyFg;
-            _sBg[c] = BodyBg;
+            _sBg[c] = _ink.Body;
         }
         int cx = x;
         StaticText(ref cx, y - 1, cap ? "C" : "R", LabelFg);
@@ -463,7 +508,7 @@ public sealed class PcbScene : IScene, IAudioReactive, ISceneParams
             _body[c] = true;
             _sCh[c] = '▓';
             _sFg[c] = BodyFg;
-            _sBg[c] = BodyBg;
+            _sBg[c] = _ink.Body;
         }
         int cx = x;
         StaticText(ref cx, y - 1, "J", LabelFg);
@@ -478,7 +523,7 @@ public sealed class PcbScene : IScene, IAudioReactive, ISceneParams
         if (x0 < 0 || y0 < 0 || x1 >= _W || y1 >= _H) return false;
         for (int y = y0; y <= y1; y++)
         for (int x = x0; x <= x1; x++)
-            if (_fp[y * _W + x]) return false;
+            if (_fp[y * _W + x] || _outlineCells[y * _W + x] != InsideBoard) return false;
         for (int y = y0; y <= y1; y++)
         for (int x = x0; x <= x1; x++)
             _fp[y * _W + x] = true;
@@ -501,7 +546,7 @@ public sealed class PcbScene : IScene, IAudioReactive, ISceneParams
         int c = by * _W + bx;
         _pad[c] = true;
         _sCh[c] = '▪';
-        _sFg[c] = PadFg;
+        _sFg[c] = _ink.Pad;
         _padCell[_padCount] = c;
         _padNet[_padCount] = -1;
         _padComp[_padCount] = comp;
@@ -662,6 +707,7 @@ public sealed class PcbScene : IScene, IAudioReactive, ISceneParams
             if (!_pad[ca] && !_body[ca] && occ[ca] == 0) occ[ca] = tag;
             if (!_pad[cb] && !_body[cb] && occ[cb] == 0) occ[cb] = tag;
         }
+        if (_flexible) FitFlexiblePath(tag);
         return true;
     }
 
@@ -677,7 +723,7 @@ public sealed class PcbScene : IScene, IAudioReactive, ISceneParams
     /// <summary>Клетка доступна цепи на слое: не корпус, не чужая дорожка и не чужой вывод. Цель — всегда доступна.</summary>
     private bool Open(int cell, int layer, int tag, int goal)
     {
-        if (cell == _blocked || _body[cell]) return false;
+        if (cell == _blocked || _body[cell] || _outlineCells[cell] != InsideBoard) return false;
         if (cell == goal) return true;
         int o = layer == 0 ? _occTop[cell] : _occBot[cell];
         return o == 0 || o == tag;
@@ -687,7 +733,7 @@ public sealed class PcbScene : IScene, IAudioReactive, ISceneParams
     {
         if ((uint)x >= (uint)_W || (uint)y >= (uint)_H) return false;
         int c = y * _W + x;
-        if (_body[c]) return false;
+        if (_body[c] || _outlineCells[c] != InsideBoard) return false;
         int o = layer == 0 ? _occTop[c] : _occBot[c];
         return o == 0 || o == tag;
     }
@@ -704,7 +750,9 @@ public sealed class PcbScene : IScene, IAudioReactive, ISceneParams
             _vias++;
             return;
         }
-        DrawSubLine(layer == 0 ? _subTop : _subBot, pc % _W, pc / _W, c % _W, c / _W);
+        byte[] sub = layer == 0 ? _subTop : _subBot;
+        if (_flexible) RevealFlexible(sub, k);
+        else DrawSubLine(sub, pc % _W, pc / _W, c % _W, c / _W);
         int dx = c % _W - pc % _W, dy = c / _W - pc / _W;
         int i = 0;
         while (i < 8 && (DirDx[i] != dx || DirDy[i] != dy)) i++;
@@ -768,9 +816,8 @@ public sealed class PcbScene : IScene, IAudioReactive, ISceneParams
             byte[] sub = _pathLayer[k] == 0 ? _subTop : _subBot;
             if (!_pad[c]) occ[c] = 0;
             sub[c] = 0;
-            _mTop[c] = 0;
-            _mBot[c] = 0;
-            _via[c] = false;
+            if (_pathLayer[k] == 0) _mTop[c] = 0; else _mBot[c] = 0;
+            if (k > 0 && _pathCell[k - 1] == c) _via[c] = false;
             if (DiagCorners(k, out int ca, out int cb))
             {
                 if (occ[ca] == tag) occ[ca] = 0;
@@ -794,6 +841,7 @@ public sealed class PcbScene : IScene, IAudioReactive, ISceneParams
     private void BeginPour()
     {
         _phase = Phase.Pour;
+        if (_flexible) ChooseMovingComponent();
         _pourT = 0f;
         _pourFrac = 0f;
         Array.Fill(_pourTmp, false);
@@ -810,7 +858,8 @@ public sealed class PcbScene : IScene, IAudioReactive, ISceneParams
         }
         for (int c = 0; c < _pour.Length; c++)
         {
-            _pour[c] = _pourTmp[c] && !IsTrack(c) && !_body[c] && _occTop[c] == 0 && _occBot[c] == 0 && _sCh[c] == ' ';
+            _pour[c] = _outlineCells[c] == InsideBoard && _pourTmp[c] && !IsTrack(c) &&
+                !_body[c] && _occTop[c] == 0 && _occBot[c] == 0 && _sCh[c] == ' ';
         }
     }
 
@@ -911,6 +960,8 @@ public sealed class PcbScene : IScene, IAudioReactive, ISceneParams
     internal int RoutedNets => _routedOk;
     internal int NetCount => _netCount;
     internal int ViaCount => _vias;
+    internal int FreeAngleSegments => _freeAngleSegments;
+    internal bool IsBoardInterior(int cell) => _outlineCells[cell] == InsideBoard;
     internal bool Pouring => _phase == Phase.Pour;
     internal byte[] TopMask => _mTop;
     internal byte[] BottomMask => _mBot;

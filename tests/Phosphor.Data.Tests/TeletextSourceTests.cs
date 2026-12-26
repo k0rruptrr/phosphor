@@ -209,10 +209,131 @@ public class TeletextSourceTests
         src.Delay = TimeSpan.Zero;
 
         var snap = Assert.IsType<TeletextSnapshot>(await src.FetchAsync(fake.Client(), CancellationToken.None));
-        Assert.Equal(new[] { 100, 101, 702 }, snap.Pages.Select(p => p.Page).ToArray());
-        Assert.Equal(10, fake.Requests.Count);
+        Assert.Contains(snap.Pages, p => p.Page == 100);
+        Assert.All(snap.Pages, p => Assert.Contains(p.Page, new[] { 100, 101, 702 }));
+        Assert.Equal(6, fake.Requests.Count);
+        Assert.Equal(fake.Requests.Count, fake.Requests.Distinct().Count());
         Assert.Equal("teletext", src.Key);
         Assert.Equal("teletext.nos", src.Name);
+    }
+
+    [Fact]
+    public async Task RotatesLinkedPagesAcrossSectionsAndRestoresRecentHistory()
+    {
+        var fake = new FakeHttp();
+        int[] numbers = [100, 101, 200, 501, 601, 702, 800, .. Enumerable.Range(310, 30)];
+        string links = string.Join("", numbers.Select(n => $"<a href=\"#{n}\">{n}</a>"));
+        foreach (int n in numbers)
+            fake.On($"/json/{n}", System.Text.Json.JsonSerializer.Serialize(new { content = $"NOS {n}\nArticle number {n}\n{links}" }));
+        var source = TeletextSource.Create("nos")!;
+        source.Delay = TimeSpan.Zero;
+        using var client = fake.Client();
+        var seen = new HashSet<int>();
+        for (int i = 0; i < 3; i++)
+        {
+            var snap = Assert.IsType<TeletextSnapshot>(await source.FetchAsync(client, default));
+            Assert.Equal(Math.Min(12, (i + 1) * 5), snap.Pages.Count);
+            foreach (var p in snap.Pages.Take(5)) Assert.True(seen.Add(p.Page));
+            if (i == 0)
+            {
+                Assert.Equal(5, snap.Pages.Select(p => p.Page / 100).Distinct().Count());
+                source = TeletextSource.Create("nos")!;
+                source.Delay = TimeSpan.Zero;
+                source.Restore(snap);
+            }
+        }
+        Assert.Equal(15, fake.Requests.Count);
+        Assert.Contains(seen, n => n / 100 == 3);
+    }
+
+    [Theory]
+    [InlineData("ard", "/mobil/100", "ARD", "de")]
+    [InlineData("rtve", "/teletexto/100/", "RTVE", "es")]
+    public async Task WebIndexUsesOnlyPageLinks(string channel, string path, string label, string lang)
+    {
+        string body = channel == "ard"
+            ? """<input placeholder="100"><div class="master"><table class="broadcastTable"><a href="/mobil/121">Märkte &amp; Geld</a><a href="/mobil/221">Sport im Ersten</a></table>"""
+            : """<title>Teletexto Portada - 100 | RTVE.es</title><ul class="list_scroll"><a href="/teletexto/121/">Mañana &amp; hoy 121</a><a href="/teletexto/221/">Deportes 221</a></ul>""";
+        var fake = new FakeHttp().On(path, body);
+        var source = TeletextSource.Create(channel)!;
+        source.Delay = TimeSpan.Zero;
+        var snap = Assert.IsType<TeletextSnapshot>(await source.FetchAsync(fake.Client(), default));
+        var page = Assert.Single(snap.Pages);
+        AssertGrid(page);
+        Assert.Equal((label, lang, 100), (page.Channel, page.Lang, page.Page));
+        Assert.Contains("121", Row(page, 2));
+        Assert.Contains("&", Row(page, 2));
+        Assert.Contains("221", Row(page, 3));
+    }
+
+    [Fact]
+    public async Task MissingSvtPageAndCancellationDoNotPublishEmptyData()
+    {
+        var source = TeletextSource.Create("svt")!;
+        source.Delay = TimeSpan.Zero;
+        var fake = new FakeHttp().On("/api/get/", """[{"num":"999","content":["placeholder"]}]""");
+        await Assert.ThrowsAsync<InvalidOperationException>(() => source.FetchAsync(fake.Client(), default));
+        Assert.Equal(6, fake.Requests.Count);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => source.FetchAsync(fake.Client(), new CancellationToken(true)));
+        Assert.Equal(6, fake.Requests.Count);
+    }
+
+    [Fact]
+    public async Task UnavailableChannelDoesNotBlockAnotherOrOfflineReplay()
+    {
+        string dir = Directory.CreateTempSubdirectory("phosphor-teletext-").FullName;
+        try
+        {
+            var fake = new FakeHttp().OnFile("/json/100", "tt-nos-100.json");
+            DataHub Hub(bool online)
+            {
+                var sources = new[] { TeletextSource.Create("ard")!, TeletextSource.Create("nos")! };
+                foreach (var s in sources) s.Delay = TimeSpan.Zero;
+                return new DataHub(sources, online, _ => { }, (_, parts) => TeletextCatalog.Merge(parts), dir, fake);
+            }
+            using (var hub = Hub(true))
+            {
+                hub.Start();
+                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                while (!File.Exists(Path.Combine(dir, "teletext.nos.json")))
+                    await Task.Delay(20, timeout.Token);
+                Assert.True(hub.TryGet("teletext", out var data, out _));
+                Assert.Equal("NOS", Assert.Single(Assert.IsType<TeletextSnapshot>(data).Pages).Channel);
+            }
+            Assert.Contains(fake.Requests, url => url.Contains("ard-text.de"));
+            int requests = fake.Requests.Count;
+            using var offline = Hub(false);
+            offline.Start();
+            Assert.True(offline.TryGet("teletext", out var restored, out _));
+            Assert.True(restored.FromCache);
+            Assert.Equal(100, Assert.Single(Assert.IsType<TeletextSnapshot>(restored).Pages).Page);
+            Assert.Equal(requests, fake.Requests.Count);
+        }
+        finally { Directory.Delete(dir, recursive: true); }
+    }
+
+    [Fact]
+    public async Task RtveOmitsNavigationAndWrapsArticle()
+    {
+        var fake = new FakeHttp().On("/teletexto/100/", """
+            <title>Teletexto Portada - 100 | RTVE.es</title><ul class="list_scroll"><a href="/teletexto/103/">Noticias 103</a></ul>
+            """);
+        foreach (int n in new[] { 101, 103, 300, 400, 460, 600, 800, 860 })
+            fake.On($"/teletexto/{n}/", $"""
+                <title>Teletexto Noticias - {n} | RTVE.es</title><div class="container_txt ">
+                <div class="block_detail"><p>Artículo {n}</p><p>Una noticia del día con suficientes palabras para ocupar dos líneas.</p></div>
+                <div class="block_bt"><p class="ghost">Acceso directo</p></div></div>
+                """);
+        var src = TeletextSource.Create("rtve")!;
+        src.Delay = TimeSpan.Zero;
+        var snap = Assert.IsType<TeletextSnapshot>(await src.FetchAsync(fake.Client(), default));
+        Assert.Equal(5, snap.Pages.Count);
+        Assert.All(snap.Pages, page =>
+        {
+            Assert.Contains("Artículo", Row(page, 2));
+            Assert.Contains("líneas.", Row(page, 5));
+            Assert.DoesNotContain("Acceso", new string(page.Chars));
+        });
     }
 
     [Fact]

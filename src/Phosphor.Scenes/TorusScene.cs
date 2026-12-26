@@ -37,14 +37,11 @@ public sealed partial class TorusScene : IScene, IAudioReactive, ISceneParams
     private const float TransitionTime = 1.5f;   // «спотыкание»: плавная смена скоростей
     private const float BreathTime = 3f;         // «дыхание» R2: длительность цикла
     private const float BreathAmount = 0.15f;
-    private const float BeatDuration = 0.2f;
-    private const float BeatLift = 0.3f;
+    private const float BeatLift = 0.40f;
     private const float InvSqrt2 = 0.70710678f;
-    private const float BassSmoothing = 8f;
-    private const float KickSpin = 8f;       // рад/с: кик вращения в момент удара…
-    private const float KickTau = 0.06f;     // …затухающий с этим временем
-    private const float PumpAmount = 0.6f;   // «пульс» R2 на ударе: +60%, затухает быстро
-    private const float PumpTau = 0.08f;
+    private const float BassSmoothing = 5f;
+    private const float BeatSmoothing = 12f;
+    private const float BeatDecayTime = 0.095f;
 
     /// <summary>Сдвиг для быстрого floor через (int): координаты заведомо > -Offset.</summary>
     private const float FloorOffset = 1024f;
@@ -95,10 +92,7 @@ public sealed partial class TorusScene : IScene, IAudioReactive, ISceneParams
     private float _r2 = R2Base;
 
     // Звук.
-    private float _bassTarget, _bass, _beatLeft;
-    private float _spinKick;                 // добавка к скорости вращения после удара, рад/с
-    private float _pump;                     // пульс R2 после удара: 1 в момент удара, затухает к 0
-    private int _spinSign = 1;
+    private float _bassTarget, _bass, _beatEnergy, _beat;
 
     public void Init(int cols, int rows, Random rng, SceneOptions options)
     {
@@ -186,10 +180,8 @@ public sealed partial class TorusScene : IScene, IAudioReactive, ISceneParams
 
         _bassTarget = 0f;
         _bass = 0f;
-        _beatLeft = 0f;
-        _spinKick = 0f;
-        _spinSign = 1;
-        _pump = 0f;
+        _beatEnergy = 0f;
+        _beat = 0f;
     }
 
     public void Update(float dt)
@@ -197,9 +189,9 @@ public sealed partial class TorusScene : IScene, IAudioReactive, ISceneParams
         if (!(dt > 0f)) return;
 
         _bass += (_bassTarget - _bass) * (1f - MathF.Exp(-BassSmoothing * dt));
-        _beatLeft = MathF.Max(0f, _beatLeft - dt);
-        _spinKick *= MathF.Exp(-dt / KickTau);
-        _pump *= MathF.Exp(-dt / PumpTau);
+        // Импульс затухает, а сглаженная огибающая даёт ему плавную атаку.
+        _beatEnergy *= MathF.Exp(-dt / BeatDecayTime);
+        _beat += (_beatEnergy - _beat) * (1f - MathF.Exp(-BeatSmoothing * dt));
 
         _nextStumble -= dt;
         if (_nextStumble <= 0f) StartStumble();
@@ -212,14 +204,15 @@ public sealed partial class TorusScene : IScene, IAudioReactive, ISceneParams
             _rateB = _fromB + (_toB - _fromB) * k;
         }
 
-        _angA = Wrap(_angA + (_rateA + _spinKick) * dt);
-        _angB = Wrap(_angB + (_rateB + _spinKick) * dt);
+        float spin = 1f + 0.12f * _bass + 0.85f * _beat;
+        _angA = Wrap(_angA + _rateA * spin * dt);
+        _angB = Wrap(_angB + _rateB * spin * dt);
 
         if (_breathT < BreathTime) _breathT += dt;
         float breath = _breathT < BreathTime
             ? 1f + BreathAmount * MathF.Sin(TwoPi * _breathT / BreathTime)
             : 1f;
-        _r2 = R2Base * breath * (1f + BreathAmount * _bass) * (1f + PumpAmount * _pump);
+        _r2 = R2Base * breath * (1f + 0.07f * _bass + 0.08f * _beat);
     }
 
     public void Draw(CharGrid grid)
@@ -325,9 +318,8 @@ public sealed partial class TorusScene : IScene, IAudioReactive, ISceneParams
 
     private void PaintSamples(CharGrid grid)
     {
-        bool beat = _beatLeft > 0f;
-        float lift = beat ? BeatLift : 0f;
-        int rampBoost = beat ? 2 : 0;
+        // Свет реагирует сразу, а радиус и вращение по-прежнему меняются плавно.
+        float lift = MathF.Max(0f, _beatEnergy - 0.12f) * BeatLift;
         bool rainbow = _mode == ColorMode.Rainbow;
         Rgba[] fg = _fg;
         for (int idx = 0; idx < _zbuf.Length; idx++)
@@ -337,8 +329,7 @@ public sealed partial class TorusScene : IScene, IAudioReactive, ISceneParams
             float l = _lum[idx] + lift;
             if (l > 1f) l = 1f;
             int q = (int)(l * (Levels - 1) + 0.5f);
-            // Ступень рампы по яркости уровня: 12 ступеней, +2 на ударе.
-            int k = (q * Ramp.Length) / (Levels - 1) + rampBoost;
+            int k = (q * Ramp.Length) / (Levels - 1);
             if (k > Ramp.Length - 1) k = Ramp.Length - 1;
             int fi = rainbow ? _tag[idx] * Levels + q : q;
             grid.Cells[idx] = new Cell(Ramp[k], fg[fi], Rgba.Black);
@@ -350,16 +341,11 @@ public sealed partial class TorusScene : IScene, IAudioReactive, ISceneParams
         if (!audio.Active)
         {
             _bassTarget = 0f;
-            _spinKick = 0f;
-            _pump = 0f;
+            _beatEnergy = 0f;
             return;
         }
         _bassTarget = Math.Clamp(audio.Bass, 0f, 1f);
-        if (!audio.Beat) return;
-        _beatLeft = BeatDuration;
-        _spinSign = -_spinSign;
-        _spinKick = KickSpin * _spinSign;
-        _pump = 1f;
+        if (audio.Beat) _beatEnergy = 1f;
     }
 
     private void StartStumble()

@@ -531,7 +531,7 @@ internal sealed class SettingsForm : Form
         _newsSources.ForeColor = Theme.Text;
         Place(p, _newsSources, 12, 154);
 
-        Place(p, Lbl("Другие ленты · один адрес RSS/Atom или reddit:<sub> на строку"), 12, 256);
+        Place(p, Lbl("Другие ленты · один адрес RSS/Atom на строку"), 12, 256);
         _extraNewsSources.Multiline = true;
         _extraNewsSources.ScrollBars = ScrollBars.Vertical;
         _extraNewsSources.WordWrap = false;

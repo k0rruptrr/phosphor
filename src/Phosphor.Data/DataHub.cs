@@ -7,6 +7,13 @@ using Phosphor.Core;
 
 namespace Phosphor.Data;
 
+/// <summary>Ограничение поставщика действует только на его очередь опроса.</summary>
+public sealed class RateLimitException(TimeSpan delay)
+    : HttpRequestException("HTTP 429 Too Many Requests", null, HttpStatusCode.TooManyRequests)
+{
+    public TimeSpan Delay { get; } = delay;
+}
+
 /// <summary>Источник, которому хаб отдаёт снимок из кеша до первого запроса (например, координаты погоды).</summary>
 public interface IRestorable
 {
@@ -170,6 +177,8 @@ public sealed class DataHub : IDisposable
                 {
                     fails[s]++;
                     var delay = TimeSpan.FromSeconds(Math.Min(Interval(s).TotalSeconds, 30 * Math.Pow(2, fails[s] - 1)));
+                    if (e is RateLimitException limit && limit.Delay > delay)
+                        delay = limit.Delay;
                     _log($"data: {s.Name} ошибка ({e.GetType().Name}: {e.Message}), повтор через {delay.TotalSeconds:F0} с");
                     var (kind, message) = FetchErrors.Classify(e);
                     SetStatus(s, kind, message);

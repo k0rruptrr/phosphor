@@ -248,7 +248,7 @@ public sealed class WeatherSourceLiveTests
     [InlineData("Berlin")]
     public async Task Live_FetchesRealForecast(string city)
     {
-        using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(15) };
+        using var http = CurlHttp.LiveClient(TimeSpan.FromSeconds(15));
         var snap = Assert.IsType<WeatherSnapshot>(
             await new WeatherSource(city).FetchAsync(http, CancellationToken.None));
 

@@ -173,11 +173,13 @@ public sealed class PcbSceneTests
         Assert.Contains("VIAS", line);
     }
 
-    [Fact]
-    public void EveryRoutedNetIsAContinuousLineOnScreen()
+    [Theory]
+    [InlineData("kicad")]
+    [InlineData("topor")]
+    public void EveryRoutedNetIsAContinuousLineOnScreen(string router)
     {
         // Проверка по нарисованной сетке: от площадки одной цепи до площадки другой есть путь по клеткам дорожки/перехода.
-        var s = (PcbScene)SceneContract.Make(() => new PcbScene(), 192, 60, 52);
+        var s = (PcbScene)SceneContract.Make(() => new PcbScene(), 192, 60, 52, Opts($$"""{"router":"{{router}}"}"""));
         for (int f = 0; f < 120 * 60 && !s.Pouring; f++) s.Update(SceneContract.Dt);
         Assert.True(s.Pouring, "разводка первой платы не закончилась за 120 с");
         var g = SceneContract.Snap(s, 192, 60);
@@ -231,6 +233,52 @@ public sealed class PcbSceneTests
         _out.WriteLine($"разведено цепей: {routed}, связны по экрану: {connected}");
         Assert.True(routed > 0, "ни одна цепь не разведена");
         Assert.Equal(routed, connected);
+    }
+
+    [Fact]
+    public void FlexibleBoardMovesConnectedPadsBeforeNextGeneration()
+    {
+        const int cols = 120, rows = 40;
+        var scene = (PcbScene)SceneContract.Make(() => new PcbScene(), cols, rows, 52,
+            Opts("""{"router":"topor","routeSpeed":5}"""));
+        for (int f = 0; f < 7200 && !scene.Pouring; f++) scene.Update(SceneContract.Dt);
+        Assert.True(scene.Pouring);
+        var start = SceneContract.Snap(scene, cols, rows);
+        int generation = scene.Generation, routes = scene.RoutedNets;
+        SceneContract.Run(scene, 240);
+        var moved = SceneContract.Snap(scene, cols, rows);
+        Assert.Equal(generation, scene.Generation);
+        Assert.Equal(routes, scene.RoutedNets);
+        Assert.Contains(start.Cells.Zip(moved.Cells), pair => pair.First.Ch == '▪' && pair.Second.Ch != '▪');
+        Assert.Contains(start.Cells.Zip(moved.Cells), pair => pair.First.Ch != '▪' && pair.Second.Ch == '▪');
+    }
+
+    [Fact]
+    public void FlexibleBoardsChangeOutlineAndRouteInsideItAtFreeAngles()
+    {
+        var scene = (PcbScene)SceneContract.Make(() => new PcbScene(), 128, 44, 52,
+            Opts("""{"router":"topor","routeSpeed":5}"""));
+        var contours = new HashSet<string>();
+        for (int generation = 1; generation <= 3; generation++)
+        {
+            Assert.Equal(generation, scene.Generation);
+            int cells = scene.BoardWidth * scene.BoardHeight;
+            var mask = new string(Enumerable.Range(0, cells).Select(cell => scene.IsBoardInterior(cell) ? '1' : '0').ToArray());
+            Assert.Contains('0', mask);
+            Assert.True(contours.Add(mask));
+            for (int frame = 0; frame < 7200 && !scene.Pouring; frame++) scene.Update(SceneContract.Dt);
+            Assert.True(scene.Pouring);
+            Assert.True(scene.RoutedNets > 0);
+            Assert.True(scene.FreeAngleSegments > 0);
+            for (int cell = 0; cell < cells; cell++)
+            {
+                if (scene.IsBoardInterior(cell)) continue;
+                Assert.Equal(0, scene.TopOwner[cell]);
+                Assert.Equal(0, scene.BottomOwner[cell]);
+                Assert.False(scene.IsVia(cell));
+            }
+            SceneContract.Run(scene, 362);
+        }
     }
 
     [Fact]

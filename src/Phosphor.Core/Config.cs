@@ -362,7 +362,7 @@ public sealed class PhosphorConfig
       },
       "overlay": { "enabled": true, "id": "hud", "probability": 0.4, "vcr": true },
       "audio": { "enabled": true, "sensitivity": 1.0, "maxPulse": 0.8, "minBeatIntervalMs": 250 },
-      "network": { "enabled": true, "city": "Москва", "news": ["nplus1", "naked", "habr", "nasa", "esa", "hn", "tass", "bbc"], "calmNews": true, "teletext": ["svt", "nos"], "satellite": ["meteosat", "himawari", "viirs"] },
+      "network": { "enabled": true, "city": "Москва", "news": ["nplus1", "naked", "habr", "nasa", "esa", "hn", "tass", "bbc"], "calmNews": true, "teletext": ["svt", "nos", "ard", "rtve"], "satellite": ["meteosat", "himawari", "viirs"] },
       "screen": { "trail": 0 },
       "dimmer": { "enabled": false, "delayMin": 10, "fadeSec": 60, "hardware": true, "hardwareLevel": 0, "softwareLevel": 0.25, "schedule": "always", "from": "22:00", "to": "08:00" },
       "exit": { "mouseThresholdPx": 12, "ignoreMouseMove": true, "ignoreMediaKeys": true }
@@ -471,7 +471,7 @@ public sealed class NetworkConfig
     /// <summary>Id встроенных источников новостей и HTTP(S)-адреса пользовательских RSS/Atom-лент.</summary>
     public List<string> News { get; set; } = new() { "nplus1", "naked", "habr", "nasa", "esa", "hn", "tass", "bbc" };
     /// <summary>Каналы телетекста по id.</summary>
-    public List<string> Teletext { get; set; } = new() { "svt", "nos" };
+    public List<string> Teletext { get; set; } = new() { "svt", "nos", "ard", "rtve" };
     /// <summary>Спутниковые ленты по id: "meteosat" (EUMETSAT, Европа/РФ, 10 мин), "himawari" (весь диск, 10 мин), "viirs" (NASA, сутки).</summary>
     public List<string> Satellite { get; set; } = new() { "meteosat", "himawari", "viirs" };
     /// <summary>Спутники для сцены «сат-ТВ» — id страниц KingOfSat (en.kingofsat.info/sat-&lt;id&gt;). Список по умолчанию задаёт Phosphor.Data (SatTvCatalog.DefaultIds), здесь пусто = он.</summary>

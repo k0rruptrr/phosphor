@@ -46,7 +46,6 @@ public sealed class NewsSource : IDataSource
 
     public string Key => "news";
 
-    // Двоеточие из "reddit:<sub>" недопустимо в имени файла кеша (NTFS), поэтому заменяем.
     public string Name => "news." + _id.Replace(':', '-');
 
     public TimeSpan Interval { get; }
@@ -122,20 +121,13 @@ public static class NewsCatalog
         ("hn", "HN", "https://hnrss.org/frontpage", "en", 30, false),
     };
 
-    /// <summary>Фиксированные id из каталога. "reddit:&lt;sub&gt;" создаётся через Create по запросу.</summary>
+    /// <summary>Фиксированные id из каталога.</summary>
     public static IReadOnlyList<string> Ids { get; } = Table.Select(t => t.Id).ToArray();
 
     /// <summary>Источник по id или HTTP(S)-адресу пользовательской ленты.</summary>
     public static NewsSource? Create(string id)
     {
         if (string.IsNullOrWhiteSpace(id)) return null;
-        if (id.StartsWith("reddit:", StringComparison.Ordinal))
-        {
-            var sub = id["reddit:".Length..];
-            if (!IsSub(sub)) return null;
-            return new NewsSource(id, "R/" + sub.ToUpperInvariant(),
-                $"https://www.reddit.com/r/{sub}/top/.rss?t=day&limit=15", "en", TimeSpan.FromMinutes(30), true);
-        }
 
         foreach (var t in Table)
             if (t.Id == id)
@@ -151,9 +143,6 @@ public static class NewsCatalog
         var label = GlyphSet.Sanitize(uri.IdnHost.ToUpperInvariant());
         return new NewsSource("rss-" + hash, label, url, "", TimeSpan.FromMinutes(30), atom: null);
     }
-
-    private static bool IsSub(string sub) =>
-        sub.Length > 0 && sub.All(c => c is (>= 'a' and <= 'z') or (>= 'A' and <= 'Z') or (>= '0' and <= '9') or '_');
 
     /// <summary>
     /// Объединение снимков новостей: свежие первыми; внутри одного часа источники чередуются;

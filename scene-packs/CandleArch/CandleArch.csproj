@@ -1,0 +1,6 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <Import Project="..\ScenePack.props" />
+  <ItemGroup>
+    <Compile Include="..\SnowGlobe\WinterCanvas.cs" Link="WinterCanvas.cs" />
+  </ItemGroup>
+</Project>

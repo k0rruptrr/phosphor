@@ -5,7 +5,7 @@ using Phosphor.Core;
 namespace Phosphor.Data;
 
 /// <summary>
-/// Самолёты вокруг точки (ADS-B, adsb.lol, ключ "flights"). Опрос раз в 60 с.
+/// Самолёты вокруг точки (ADS-B, adsb.lol, ключ "flights"). До 360 опросов за сутки.
 /// Сначала город. Если в воздухе над городом меньше 3 самолётов — следующие опросы идут по кругу к «дальним станциям»
 /// из конфига (Remote = true), пока не пройдено 10 станционных опросов; затем снова город.
 /// Ответ не JSON — ошибка источника (хаб оставит прошлый снимок и статус).
@@ -17,7 +17,7 @@ public sealed class FlightSource : IDataSource
     private const int MinAirborne = 3;
     private const int StationPollsBeforeCity = 10;
     private const double KmPerDegree = 111.0;
-    private static readonly TimeSpan Poll = TimeSpan.FromSeconds(60);
+    private static readonly TimeSpan Poll = TimeSpan.FromMinutes(4);
 
     /// <summary>Дальняя станция: имя (капсом) и координаты.</summary>
     public readonly record struct Station(string Name, double Lat, double Lon);
@@ -69,7 +69,15 @@ public sealed class FlightSource : IDataSource
     private async Task<(List<Aircraft> List, int Airborne)> QueryAsync(HttpClient http, double lat, double lon, CancellationToken ct)
     {
         var url = FormattableString.Invariant($"{Endpoint}{lat:0.####}/{lon:0.####}/{(int)Math.Round(_radiusNm)}");
-        var json = await http.GetStringAsync(url, ct).ConfigureAwait(false);
+        using var response = await http.GetAsync(url, ct).ConfigureAwait(false);
+        if (response.StatusCode == System.Net.HttpStatusCode.TooManyRequests)
+        {
+            var retry = response.Headers.RetryAfter;
+            var delay = retry?.Delta ?? (retry?.Date - DateTimeOffset.UtcNow) ?? TimeSpan.FromMinutes(15);
+            throw new RateLimitException(delay < Poll ? Poll : delay);
+        }
+        response.EnsureSuccessStatusCode();
+        var json = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
         return Parse(json, lat, lon);
     }
 

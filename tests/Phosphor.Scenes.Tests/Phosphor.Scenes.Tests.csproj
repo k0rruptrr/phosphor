@@ -21,4 +21,10 @@
   <ItemGroup>
     <Using Include="Xunit" />
   </ItemGroup>
+  <ItemGroup Condition="'$(HolidayPackDir)' != ''">
+    <AssemblyMetadata Include="HolidayPackDir" Value="$(HolidayPackDir)" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(HolidayPackDir)' == ''">
+    <Compile Remove="HolidayPackTests.cs" />
+  </ItemGroup>
 </Project>
